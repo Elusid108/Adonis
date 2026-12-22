@@ -1,0 +1,9 @@
+{
+  "name": "adonis-engine",
+  "private": true,
+  "type": "module",
+  "description": "No build step and no dependencies. This file only lets Node run the tests.",
+  "scripts": {
+    "test": "node --test"
+  }
+}

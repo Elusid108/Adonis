@@ -26,8 +26,13 @@ export const DEFAULT_FANTASY = {
     ageFilter: 'any',
     heat: 'flirty',
     opener: 'strangers',
+    seed: 'any',
     userPersona: { name: '', age: '', addressAs: '', notes: '' }
 };
+
+/** "Type" choices that are not a seed id: a random seed, or fully uniform dice. */
+export const SEED_ANY = 'any';
+export const SEED_CHAOS = 'chaos';
 
 export const DADDY_PRESET = {
     ageFilter: 'daddy',
@@ -187,6 +192,7 @@ export function loadFantasy() {
             ageFilter: AGE_PRESETS.some(p => p.id === parsed.ageFilter) ? parsed.ageFilter : 'any',
             heat: HEAT_PRESETS.some(p => p.id === parsed.heat) ? parsed.heat : 'flirty',
             opener: OPENER_PRESETS.some(p => p.id === parsed.opener) ? parsed.opener : 'strangers',
+            seed: typeof parsed.seed === 'string' && parsed.seed ? parsed.seed : 'any',
             userPersona: {
                 name: parsed.userPersona?.name || '',
                 age: parsed.userPersona?.age || '',

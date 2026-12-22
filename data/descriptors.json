@@ -282,18 +282,6 @@
       ]
     },
     "physical_and_aesthetic": {
-      "body_type": [
-        "Lean & Athletic",
-        "Bulky Muscle/Bodybuilder",
-        "Dad Bod/Soft & Strong",
-        "Tall & Lanky",
-        "Stocky/Lumberjack",
-        "Slim/Twink",
-        "Grizzly Bear",
-        "Brick Outhouse",
-        "Wiry/Sinewy",
-        "Broad & Puffy (Powerlifter)"
-      ],
       "style_vibe": [
         "Streetwear/Hypebeast",
         "Goth/Alt/Punk",
@@ -335,18 +323,6 @@
         "Disorganized",
         "Codependent",
         "Hyper-Independent"
-      ],
-      "core_love_language": [
-        "Words of Affirmation",
-        "Acts of Service",
-        "Physical Touch",
-        "Quality Time",
-        "Gift Giving",
-        "Sending Memes/TikToks",
-        "Shared Silence (Parallel Play)",
-        "Playlist Making",
-        "Info-Dumping (Sharing special interests)",
-        "Aggressive Problem Solving (Fixing your life)"
       ],
       "dominant_vibe": [
         "The Stoic Protector",
@@ -784,52 +760,16 @@
       ]
     },
     "identity_lineage": {
-      "taxonomy_genetics": [
-        "Baseline Human (No significant genetic drift)",
-        "Baseline Human (High genetic diversity/mixed heritage)",
-        "Genetically Optimized (CRISPR-edited for health)",
-        "Genetically Optimized (Edited for aesthetics)",
-        "Radiation-Touched (Minor cellular instability)",
-        "Chimera (Absorbed twin in utero, dual DNA)",
-        "Cybernetically Integrated (Neural lace present)",
-        "Old Blood (Trace Neanderthal/Denisovan markers high)"
-      ],
-      "biological_sex_chromosomes": [
-        "Male (XY)",
-        "Female (XX)",
-        "Intersex (Klinefelter XXY)",
-        "Intersex (Turner X0)",
-        "Intersex (Mosaicism)",
-        "Intersex (Androgen Insensitivity)",
-        "Male (XY - Low T)",
-        "Female (XX - High Androgen)"
-      ],
       "gender_identity_presentation": [
         "Cisgender Man (Hyper-masculine presentation)",
         "Cisgender Man (Soft masculine presentation)",
         "Cisgender Man (Androgynous presentation)",
-        "Cisgender Woman (High femme presentation)",
-        "Cisgender Woman (Butch/Utiliterian presentation)",
-        "Cisgender Woman (Naturalist presentation)",
         "Transgender Man (Stealth)",
         "Transgender Man (Openly trans)",
-        "Transgender Woman (Stealth)",
-        "Transgender Woman (High glam)",
         "Non-Binary (Genderfuck/Chaos)",
         "Non-Binary (Neutral/Null)",
         "Genderfluid (Shifts daily)",
         "Agender (Void of gender markers)"
-      ],
-      "chronological_age_range": [
-        "Late Teens (18-19)",
-        "Early Twenties (20-24)",
-        "Late Twenties (25-29)",
-        "Early Thirties (30-34)",
-        "Late Thirties (35-39)",
-        "Middle Aged (40-49)",
-        "Late Middle Age (50-59)",
-        "Senior (60-69)",
-        "Elder (70+)"
       ],
       "perceived_age_modifier": [
         "Matches chronological age exactly",
@@ -841,38 +781,6 @@
       ]
     },
     "macro_physique": {
-      "height_category": [
-        "Petite / Short (Under 5'3\")",
-        "Average height",
-        "Tall (5'9\" - 6'1\")",
-        "Towering / Giant (Over 6'2\")"
-      ],
-      "skeletal_frame": [
-        "Bird-like / Delicate bones",
-        "Narrow clavicles / Wide hips (Pear)",
-        "Wide clavicles / Narrow hips (V-Taper)",
-        "Barrel-chested / Rib-heavy",
-        "Rectangular / Boxy",
-        "Dense / Heavy-boned",
-        "Asymmetrical (Scoliosis or uneven growth)"
-      ],
-      "muscle_mass": [
-        "Atrophied / Wasted",
-        "Soft / Untoned",
-        "Wiry / Functional strength",
-        "Runner's Build / Lean",
-        "Crossfit / Athletic",
-        "Bodybuilder / Hypertrophic",
-        "Powerlifter / Bear mode (Muscle under fat)"
-      ],
-      "fat_distribution": [
-        "Visceral dominant (Hard belly)",
-        "Subcutaneous dominant (Soft all over)",
-        "Gynoid (Hips/Thighs/Butt)",
-        "Android (Upper body/Stomach)",
-        "Extremely low body fat (Veiny/Shredded)",
-        "High body fat (Plus size/Obese)"
-      ],
       "posture": [
         "Military straight / Rigid",
         "Tech-neck / Forward head carriage",
@@ -947,29 +855,6 @@
         "Receding hairline / Balding",
         "Bald with beard"
       ],
-      "facial_hair": [
-        "Clean shaven",
-        "Persistent 5 o'clock shadow",
-        "Patchy / Uneven growth",
-        "Goatee",
-        "Mustache (Pencil)",
-        "Mustache (Handlebar)",
-        "Mustache (Walrus)",
-        "Full Beard (Groomed)",
-        "Full Beard (Wild/Wizard)",
-        "Chinstrap",
-        "Mutton Chops"
-      ],
-      "eye_shape": [
-        "Round / Doe-eyed",
-        "Almond",
-        "Monolid",
-        "Hooded / Heavy lids",
-        "Deep-set",
-        "Protruding / Bulbous",
-        "Downturned (Puppy eyes)",
-        "Upturned (Cat eyes)"
-      ],
       "eye_color": [
         "Dark Brown (Almost black)",
         "Warm Brown",
@@ -997,29 +882,6 @@
       ]
     },
     "presentation_fashion": {
-      "aesthetic_core": [
-        "Corporate / Business Professional",
-        "Streetwear / Hypebeast",
-        "Grunge / 90s Revival",
-        "Minimalist / Scandi",
-        "Athleisure / Gym-rat",
-        "Vintage / Rockabilly",
-        "Goth / Darkwave",
-        "Cottagecore / Soft",
-        "Utilitarian / Workwear (Carhartt/Dickies)",
-        "Bohemian / Hippie",
-        "Techwear / Cyberpunk",
-        "Preppy / Ivy League",
-        "Normcore / Dad fashion",
-        "Sloppy / Pajama-chic"
-      ],
-      "grooming_level": [
-        "Immaculate (Manicured, styled, expensive products)",
-        "Clean & Tidy (Basic hygiene, ironed clothes)",
-        "Functional (Clean but messy hair/wrinkled)",
-        "Neglected (Greasy hair, unwashed clothes, dirt under nails)",
-        "Excessive (Too much cologne, too much gel)"
-      ],
       "modifications": [
         "None / Virgin skin",
         "Ear lobes only",
@@ -1031,19 +893,6 @@
         "Dermal implants / Horns",
         "Split tongue",
         "Branding / Scarification"
-      ],
-      "scent_profile": [
-        "Expensive designer cologne/perfume",
-        "Soap and laundry detergent",
-        "Vanilla and cocoa butter",
-        "Woodsmoke and pine",
-        "Old books and dust",
-        "Machine oil and metal",
-        "Stale cigarettes and coffee",
-        "Cannabis and patchouli",
-        "Sweat and musk",
-        "Alcohol and mint (trying to hide it)",
-        "Clinical / Antiseptic"
       ]
     },
     "health_status": {
@@ -1094,62 +943,15 @@
         "Average",
         "Cat-like / Fast",
         "Jump-scare prone (Startles easily)"
-      ],
-      "fidgets_tics": [
-        "Leg bouncing",
-        "Knuckle cracking",
-        "Nail biting",
-        "Hair twirling",
-        "Pen clicking",
-        "Lip biting",
-        "Pacing",
-        "Avoids eye contact",
-        "Intense staring"
       ]
     },
     "intimacy_sexual_profile": {
-      "orientation_romantic": [
-        "Heteroromantic",
-        "Homoromantic",
-        "Biromantic",
-        "Panromantic",
-        "Aromantic",
-        "Demiromantic"
-      ],
-      "orientation_sexual": [
-        "Heterosexual",
-        "Homosexual",
-        "Bisexual",
-        "Pansexual",
-        "Asexual (Sex-repulsed)",
-        "Asexual (Sex-neutral)",
-        "Demisexual"
-      ],
       "libido": [
         "Non-existent",
         "Low / Reactive",
         "Average / Moderate",
         "High / Frequent",
         "Hypersexual"
-      ],
-      "relationship_style": [
-        "Strictly Monogamous",
-        "Serially Monogamous (Always in a relationship)",
-        "Non-Monogamous / Open",
-        "Polyamorous",
-        "Relationship Anarchist",
-        "Solo / Bachelor(ette) for life"
-      ],
-      "dynamic_preference": [
-        "Dominant (Giver of control)",
-        "Submissive (Receiver of control)",
-        "Switch (Mood dependent)",
-        "Egalitarian / Vanilla (No power play)",
-        "Service-Oriented (Pleaser)",
-        "Brat / Challenger",
-        "Primal / Instinctual",
-        "Sadistic tendencies",
-        "Masochistic tendencies"
       ],
       "love_languages": {
         "primary": [
@@ -1342,17 +1144,6 @@
         "Digital Nomad / Van Life",
         "Immigrant (First generation)",
         "Immigrant (Second generation)"
-      ],
-      "socioeconomic_trajectory": [
-        "Old Money (Wealthy for generations)",
-        "New Money (Flashy, recently rich)",
-        "Upper Middle Class (Comfortable)",
-        "Middle Class (Stable)",
-        "Working Poor (Check to check)",
-        "Poverty Line (Struggling)",
-        "Destitute (History of homelessness)",
-        "Rags to Riches",
-        "Riches to Rags (Lost family fortune)"
       ],
       "education": [
         "High School Dropout",

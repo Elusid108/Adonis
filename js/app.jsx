@@ -1,35 +1,45 @@
 import React, { useState, useEffect, useRef } from 'https://esm.sh/react@18.2.0';
 import { createRoot } from 'https://esm.sh/react-dom@18.2.0/client';
 import {
-    Send, RefreshCw, Settings, AlertCircle, Copy, Check, Sparkles, User,
+    Send, RefreshCw, Settings, AlertCircle, Copy, Check, Sparkles, User, Users,
     Image as ImageIcon, MessageSquare, Download, History, X,
     Maximize2, ShieldAlert, ArrowRight, Dices, Layers, Type, Loader2, Eraser,
     LayoutGrid, Heart, MessageCircle, Flame, Fingerprint, Paperclip, Palette, FileDown,
-    BookOpen, Mic, Lock, Unlock, Save, Upload, Trash2
+    BookOpen, Mic, Lock, Unlock, Upload, Trash2, Square, Pencil, RotateCcw, Brain
 } from 'https://esm.sh/lucide-react@0.303.0';
 
-import { buildPhysicalGroundTruthBlock, reconcileProfile, VISUAL_TRAIT_PATHS } from './js/physique.js';
+// This file holds the React UI only. Logic lives in plain modules under js/ so it can be
+// imported natively by the browser and tested with `node --test`.
+import { reconcileProfile, VISUAL_TRAIT_PATHS } from './js/physique.js';
 import {
-    geminiHeaders, withSafety, generateContentUrl, predictUrl, listModelsUrl,
-    extractTextFromGenerateContent, extractImageFromResponse, IMAGEN_PERMISSIVE_PARAMS,
-    GENERATE_CONTENT_TEXT_FALLBACKS, isInteractionsOnlyError, isBlockedGenerateContentId,
-    isStaleDatedPreview, isLikelyInteractionsOnlyId, pickGenerateContentTextModel
+    geminiHeaders, listModelsUrl, isBlockedGenerateContentId, isStaleDatedPreview,
+    pickGenerateContentTextModel, isPredictImageModel, SAFETY_BLOCK
 } from './js/gemini.js';
+import { callText, callImage } from './js/api.js';
 import { rollCharacter, rerollPath, getByPath } from './js/roll.js';
 import {
-    AGE_PRESETS, HEAT_PRESETS, OPENER_PRESETS, DADDY_PRESET, loadFantasy, saveFantasy,
-    buildOpenerBlock, buildHeatBlock, buildUserPersonaBlock, buildFantasyCanonBlock
+    AGE_PRESETS, HEAT_PRESETS, OPENER_PRESETS, DADDY_PRESET, SEED_ANY, SEED_CHAOS,
+    loadFantasy, saveFantasy, buildFantasyCanonBlock
 } from './js/fantasy.js';
 import {
-    initStorage, getStorageAvailability, loadCurrentSession, saveCurrentSession,
-    loadHistory, saveHistory, capHistory, listSaves, putSave, deleteSave,
-    downloadJson, readJsonFile, HISTORY_CAP
+    initStorage, getStorageAvailability, loadCurrentSession, saveCurrentSession, capHistory,
+    listCharacters, getCharacterSnapshot, putCharacter, deleteCharacter, newCharacterId,
+    makeThumb, migrateLegacyIfNeeded, downloadJson, downloadBlob, readJsonFile, HISTORY_CAP
 } from './js/storage.js';
+import {
+    firstBit, applyStyleToPrompt, composeSystemPrompt, canonPrefix, buildRollSeedInstruction,
+    groundedImagePrompt, buildSelfiePrompt, buildSanitizePayload, buildPersonaExportText,
+    buildCharacterCard
+} from './js/prompts.js';
+import { buildDepthPayload, parsePersonaDepthJson, normalizePersonaDepth } from './js/depth.js';
+import { parseReply, buildContents, foldCount, buildMemoryPayload, lastMessagePreview } from './js/chat.js';
+import { addPngTextChunk, base64FromUtf8 } from './js/png.js';
 
 async function loadAppData() {
-    const [descriptors, config, visPrompt, rpPromptTemplate] = await Promise.all([
+    const [descriptors, config, seedData, visPrompt, rpPromptTemplate] = await Promise.all([
         fetch('data/descriptors.json').then(r => r.json()),
         fetch('data/config.json').then(r => r.json()),
+        fetch('data/seeds.json').then(r => r.json()),
         fetch('data/prompts/visualizer-system.txt').then(r => r.text()),
         fetch('data/prompts/roleplay-system.txt').then(r => r.text()),
     ]);
@@ -39,97 +49,11 @@ async function loadAppData() {
 
     const mergedConfig = { ...config, style_sections: descriptors.style_sections };
 
-    return { archetypes, config: mergedConfig, visPrompt, rpPromptTemplate };
-}
-
-function fillTemplate(template, profile) {
-    return template.replace(/\{\{(\S+?)\}\}/g, (_, path) => {
-        const keys = path.split('.');
-        let val = profile;
-        for (const k of keys) {
-            if (val == null) return '';
-            val = val[k];
-        }
-        if (val == null) return '';
-        if (Array.isArray(val)) {
-            return val.map((line, i) => `${i + 1}. ${line}`).join('\n');
-        }
-        if (typeof val === 'object') return '';
-        return String(val);
-    });
-}
-
-const PERSONA_DEPTH_RESPONSE_SCHEMA = {
-    type: 'object',
-    properties: {
-        mbti: { type: 'string' },
-        enneagram: { type: 'string' },
-        moral_alignment: { type: 'string' },
-        unconscious_fear: { type: 'string' },
-        the_lie_they_believe: { type: 'string' },
-        primary_vice: { type: 'string' },
-        primary_virtue: { type: 'string' },
-        short_backstory: { type: 'string' },
-        behavioral_rules: {
-            type: 'array',
-            items: { type: 'string' },
-            minItems: 5,
-            maxItems: 7
-        }
-    },
-    required: ['mbti', 'enneagram', 'moral_alignment', 'unconscious_fear', 'the_lie_they_believe', 'primary_vice', 'primary_virtue', 'short_backstory', 'behavioral_rules']
-};
-
-function parsePersonaDepthJson(text) {
-    if (!text || typeof text !== 'string') return null;
-    let s = text.trim();
-    const fence = s.match(/^```(?:json)?\s*([\s\S]*?)```$/i);
-    if (fence) s = fence[1].trim();
-    try {
-        return JSON.parse(s);
-    } catch {
-        return null;
-    }
-}
-
-function normalizePersonaDepth(raw) {
-    const d = raw && typeof raw === 'object' ? raw : {};
-    const rules = Array.isArray(d.behavioral_rules)
-        ? d.behavioral_rules.filter(r => typeof r === 'string' && r.trim()).slice(0, 7)
-        : [];
-    while (rules.length < 5) {
-        rules.push('Stay consistent with the established physical and social context.');
-    }
     return {
-        mbti: typeof d.mbti === 'string' ? d.mbti : '',
-        enneagram: typeof d.enneagram === 'string' ? d.enneagram : '',
-        moral_alignment: typeof d.moral_alignment === 'string' ? d.moral_alignment : '',
-        unconscious_fear: typeof d.unconscious_fear === 'string' ? d.unconscious_fear : '',
-        the_lie_they_believe: typeof d.the_lie_they_believe === 'string' ? d.the_lie_they_believe : '',
-        primary_vice: typeof d.primary_vice === 'string' ? d.primary_vice : '',
-        primary_virtue: typeof d.primary_virtue === 'string' ? d.primary_virtue : '',
-        short_backstory: typeof d.short_backstory === 'string' ? d.short_backstory : '',
-        behavioral_rules: rules
+        archetypes, config: mergedConfig, visPrompt, rpPromptTemplate,
+        seeds: seedData.seeds || [], conflicts: seedData.conflicts || []
     };
 }
-
-const applyStyleToPrompt = (promptText, style, styleSections) => {
-    const text = promptText ?? '';
-    const section = styleSections[style];
-    if (!section) return text;
-    const styleRegex = /\[Style[^\]]*\][\s\S]*?(?=\n\[|\n\s*$)/;
-    if (styleRegex.test(text)) {
-        return text.replace(styleRegex, section);
-    }
-    return section + '\n\n' + text;
-};
-
-const lc = (v) => (typeof v === 'string' ? v.toLowerCase() : '');
-const str = (v, fallback = '—') => (v == null || v === '' ? fallback : String(v));
-const firstBit = (v, fallback = '—') => {
-    if (typeof v !== 'string' || !v) return fallback;
-    return v.split('/')[0];
-};
 
 const DEFAULT_VIS_WELCOME = { role: 'system', text: 'Welcome to the Adonis Engine Studio. Enter your API Key in settings, then click "Roll Character" to begin.', type: 'text' };
 
@@ -142,8 +66,32 @@ const loadLockedPaths = () => {
     }
 };
 
+/** Resolves true after `ms`, or false as soon as `signal` aborts. */
+const sleep = (ms, signal) => new Promise((resolve) => {
+    if (signal?.aborted) { resolve(false); return; }
+    const timer = setTimeout(() => resolve(true), ms);
+    signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(false); }, { once: true });
+});
+
+/** Any image data URL -> real PNG bytes (the model may hand back JPEG data labelled as PNG). */
+const dataUrlToPngBytes = (dataUrl) => new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        canvas.getContext('2d').drawImage(img, 0, 0);
+        canvas.toBlob(async (blob) => {
+            if (!blob) { reject(new Error('Could not encode the portrait as PNG.')); return; }
+            resolve(new Uint8Array(await blob.arrayBuffer()));
+        }, 'image/png');
+    };
+    img.onerror = () => reject(new Error('Could not read the portrait image.'));
+    img.src = dataUrl;
+});
+
 const AdonisEngineApp = ({ appData }) => {
-    const { archetypes: MERGED_ARCHETYPES, config, visPrompt: DEFAULT_SYSTEM_PROMPT, rpPromptTemplate } = appData;
+    const { archetypes: MERGED_ARCHETYPES, config, visPrompt: DEFAULT_SYSTEM_PROMPT, rpPromptTemplate, seeds: SEEDS, conflicts: CONFLICTS } = appData;
     const APP_VERSION = config.app_version;
     const STYLE_SECTIONS = config.style_sections;
     const CANVAS_TEXT_MODELS = config.default_text_models;
@@ -154,6 +102,7 @@ const AdonisEngineApp = ({ appData }) => {
     const [showSettings, setShowSettings] = useState(false);
     const [settingsTab, setSettingsTab] = useState('studio');
     const [showHistory, setShowHistory] = useState(false);
+    const [showContacts, setShowContacts] = useState(false);
     const [showDossier, setShowDossier] = useState(false);
     const [activeMainTab, setActiveMainTab] = useState('visualizer');
     const [fullScreenImageUrl, setFullScreenImageUrl] = useState(null);
@@ -163,8 +112,8 @@ const AdonisEngineApp = ({ appData }) => {
 
     const [availableTextModels, setAvailableTextModels] = useState(CANVAS_TEXT_MODELS);
     const [availableImageModels, setAvailableImageModels] = useState(CANVAS_IMAGE_MODELS);
-    const [selectedTextModel, setSelectedTextModel] = useState(CANVAS_TEXT_MODELS[0].id);
-    const [selectedImageModel, setSelectedImageModel] = useState(CANVAS_IMAGE_MODELS[0].id);
+    const [selectedTextModel, setSelectedTextModel] = useState(() => localStorage.getItem('adonis_text_model') || CANVAS_TEXT_MODELS[0].id);
+    const [selectedImageModel, setSelectedImageModel] = useState(() => localStorage.getItem('adonis_image_model') || CANVAS_IMAGE_MODELS[0].id);
     const [isLoadingModels, setIsLoadingModels] = useState(false);
 
     const [visualStyle, setVisualStyle] = useState(() => localStorage.getItem('adonis_visual_style') || 'photo');
@@ -176,12 +125,19 @@ const AdonisEngineApp = ({ appData }) => {
     const [ageFilter, setAgeFilter] = useState(initialFantasy.ageFilter);
     const [heat, setHeat] = useState(initialFantasy.heat);
     const [opener, setOpener] = useState(initialFantasy.opener);
+    const [seedChoice, setSeedChoice] = useState(
+        [SEED_ANY, SEED_CHAOS].includes(initialFantasy.seed) || SEEDS.some(s => s.id === initialFantasy.seed) ? initialFantasy.seed : SEED_ANY
+    );
     const [userPersona, setUserPersona] = useState(initialFantasy.userPersona);
     const [lockedPaths, setLockedPaths] = useState(loadLockedPaths);
+
+    const [contacts, setContacts] = useState([]);
+    const [activeCharacterId, setActiveCharacterId] = useState(null);
 
     const [personaProfile, setPersonaProfile] = useState(null);
     const [systemPrompt, setSystemPrompt] = useState('');
     const [currentPrompt, setCurrentPrompt] = useState('');
+    const [memory, setMemory] = useState('');
 
     const [generatedImage, setGeneratedImage] = useState(null);
     const [generatedImagePhoto, setGeneratedImagePhoto] = useState(null);
@@ -192,10 +148,10 @@ const AdonisEngineApp = ({ appData }) => {
     const [isVisImageLoading, setIsVisImageLoading] = useState(false);
     const [isVisSanitizing, setIsVisSanitizing] = useState(false);
     const [isChatTyping, setIsChatTyping] = useState(false);
+    const [isReplying, setIsReplying] = useState(false);
     const [isRerollingPsych, setIsRerollingPsych] = useState(false);
 
     const [generationHistory, setGenerationHistory] = useState([]);
-    const [saveSlots, setSaveSlots] = useState([]);
 
     const [visChatHistory, setVisChatHistory] = useState([DEFAULT_VIS_WELCOME]);
     const [visUserInput, setVisUserInput] = useState('');
@@ -214,20 +170,25 @@ const AdonisEngineApp = ({ appData }) => {
     const fileInputRef = useRef(null);
     const jsonImportRef = useRef(null);
     const skipSaveRef = useRef(true);
+    const abortRef = useRef(null);
+    const foldingRef = useRef(false);
+    const memoryRef = useRef('');
+    const contactsRef = useRef([]);
+    const thumbRef = useRef({ src: null, thumb: null });
+    const msgIdRef = useRef(0);
 
-    const generateRoleplayPrompt = (profile) => fillTemplate(rpPromptTemplate, {
-        ...profile,
-        opener_block: buildOpenerBlock(opener, userPersona),
-        user_persona_block: buildUserPersonaBlock(userPersona),
-        heat_block: buildHeatBlock(heat)
-    });
+    memoryRef.current = memory;
+    contactsRef.current = contacts;
 
-    const composeSystemPrompt = (profile, visualPromptText) => {
-        if (!profile) return '';
-        const base = generateRoleplayPrompt(profile);
-        if (!visualPromptText) return base;
-        return `${base}\n\n[VISUAL APPEARANCE - ABSOLUTE OVERRIDE]\nYour physical appearance is strictly defined by the following visual description. If any of your base profile traits conflict with this visual description, the visual description completely overrides them.\n\n${visualPromptText}`;
+    const nextMsgId = () => {
+        msgIdRef.current = Math.max(Date.now(), msgIdRef.current + 1);
+        return msgIdRef.current;
     };
+
+    const fantasy = { ageFilter, heat, opener, userPersona, seed: seedChoice };
+    const imageModelMethods = availableImageModels.find(m => m.id === selectedImageModel)?.methods;
+    const imageModelIsPredict = isPredictImageModel(selectedImageModel, imageModelMethods);
+    const isBusy = isGlobalRolling || isVisImageLoading || isVisTextLoading || isReplying;
 
     const fantasyCanonFor = (profile) => buildFantasyCanonBlock({
         ageFilter,
@@ -237,62 +198,144 @@ const AdonisEngineApp = ({ appData }) => {
         rolledAge: profile?.core_identity?.age_bracket
     });
 
+    const textCall = (payload, signal) => callText({
+        apiKey, model: selectedTextModel, payload, signal, onModelUsed: setSelectedTextModel
+    });
+
+    const imageCall = (promptText, inputImageBase64, signal) => callImage({
+        apiKey, model: selectedImageModel, methods: imageModelMethods, promptText, inputImageBase64, signal
+    });
+
+    /* ---------- Snapshots & roster ---------- */
+
     const buildSnapshot = () => ({
         app_version: APP_VERSION,
         personaProfile,
-        lockedPaths,
         currentPrompt,
         systemPrompt,
+        memory,
         visChatHistory,
         roleplayApiHistory,
         roleplayUiChat,
         generatedImage,
         generatedImagePhoto,
         generatedImage3d,
+        generationHistory: capHistory(generationHistory),
         visualStyle,
-        selectedTextModel,
-        selectedImageModel,
         characterConcept,
-        layout,
         portraitStale,
-        fantasy: { ageFilter, heat, opener, userPersona }
+        fantasy
     });
 
+    /** Replaces everything that belongs to one character. Workspace preferences are left alone. */
     const applySnapshot = (snap) => {
         if (!snap || typeof snap !== 'object') return;
         if (snap.personaProfile) setPersonaProfile(reconcileProfile(JSON.parse(JSON.stringify(snap.personaProfile))));
         else setPersonaProfile(null);
-        if (Array.isArray(snap.lockedPaths)) {
-            setLockedPaths(snap.lockedPaths);
-            localStorage.setItem('adonis_locked_paths', JSON.stringify(snap.lockedPaths));
-        }
         setCurrentPrompt(snap.currentPrompt || '');
         setSystemPrompt(snap.systemPrompt || '');
-        if (Array.isArray(snap.visChatHistory) && snap.visChatHistory.length) setVisChatHistory(snap.visChatHistory);
+        setMemory(typeof snap.memory === 'string' ? snap.memory : '');
+        setVisChatHistory(Array.isArray(snap.visChatHistory) && snap.visChatHistory.length ? snap.visChatHistory : [DEFAULT_VIS_WELCOME]);
         setRoleplayApiHistory(Array.isArray(snap.roleplayApiHistory) ? snap.roleplayApiHistory : []);
         setRoleplayUiChat(Array.isArray(snap.roleplayUiChat) ? snap.roleplayUiChat : []);
         setGeneratedImage(snap.generatedImage || null);
         setGeneratedImagePhoto(snap.generatedImagePhoto || null);
         setGeneratedImage3d(snap.generatedImage3d || null);
+        setGenerationHistory(Array.isArray(snap.generationHistory) ? snap.generationHistory : []);
         if (snap.visualStyle === 'photo' || snap.visualStyle === '3d') {
             setVisualStyle(snap.visualStyle);
             localStorage.setItem('adonis_visual_style', snap.visualStyle);
         }
-        if (snap.selectedTextModel && !isStaleDatedPreview(snap.selectedTextModel) && !isLikelyInteractionsOnlyId(snap.selectedTextModel)) {
-            setSelectedTextModel(snap.selectedTextModel);
-        }
-        if (snap.selectedImageModel) setSelectedImageModel(snap.selectedImageModel);
-        if (typeof snap.characterConcept === 'string') setCharacterConcept(snap.characterConcept);
-        if (snap.layout === 'chat-left' || snap.layout === 'chat-right' || snap.layout === 'chat-bottom') {
-            setLayout(snap.layout);
-            localStorage.setItem('adonis_layout', snap.layout);
-        }
+        setCharacterConcept(typeof snap.characterConcept === 'string' ? snap.characterConcept : '');
         setPortraitStale(!!snap.portraitStale);
+        setPendingImage(null);
+        setRoleplayUserInput('');
         if (snap.fantasy) {
-            if (snap.fantasy.ageFilter) setAgeFilter(snap.fantasy.ageFilter);
-            if (snap.fantasy.heat) setHeat(snap.fantasy.heat);
-            if (snap.fantasy.opener) setOpener(snap.fantasy.opener);
+            if (AGE_PRESETS.some(p => p.id === snap.fantasy.ageFilter)) setAgeFilter(snap.fantasy.ageFilter);
+            if (HEAT_PRESETS.some(p => p.id === snap.fantasy.heat)) setHeat(snap.fantasy.heat);
+            if (OPENER_PRESETS.some(p => p.id === snap.fantasy.opener)) setOpener(snap.fantasy.opener);
+            if ([SEED_ANY, SEED_CHAOS].includes(snap.fantasy.seed) || SEEDS.some(s => s.id === snap.fantasy.seed)) setSeedChoice(snap.fantasy.seed);
             if (snap.fantasy.userPersona) setUserPersona({ ...loadFantasy().userPersona, ...snap.fantasy.userPersona });
+        }
+    };
+
+    const resetCharacterState = () => {
+        setPersonaProfile(null);
+        setCurrentPrompt('');
+        setSystemPrompt('');
+        setMemory('');
+        setVisChatHistory([DEFAULT_VIS_WELCOME]);
+        setRoleplayApiHistory([]);
+        setRoleplayUiChat([]);
+        setGeneratedImage(null);
+        setGeneratedImagePhoto(null);
+        setGeneratedImage3d(null);
+        setGenerationHistory([]);
+        setPortraitStale(false);
+        setPendingImage(null);
+        thumbRef.current = { src: null, thumb: null };
+    };
+
+    /** Writes the open character to the roster. No-op until there is a rolled man to save. */
+    const persistActive = async () => {
+        if (!activeCharacterId || !personaProfile) return;
+        let thumb = thumbRef.current.thumb;
+        if (thumbRef.current.src !== generatedImage) {
+            thumb = await makeThumb(generatedImage);
+            thumbRef.current = { src: generatedImage, thumb };
+        }
+        const existing = contactsRef.current.find(c => c.id === activeCharacterId);
+        const name = personaProfile.core_identity?.first_name || 'Unknown';
+        const lastMessage = lastMessagePreview(roleplayUiChat);
+        const changed = !existing || existing.name !== name || existing.lastMessage !== lastMessage || existing.thumb !== thumb;
+        const meta = {
+            id: activeCharacterId,
+            name,
+            ...(existing?.label ? { label: existing.label } : {}),
+            tag: personaProfile.seed_label || '',
+            thumb,
+            lastMessage,
+            updatedAt: changed ? Date.now() : existing.updatedAt
+        };
+        await putCharacter(meta, buildSnapshot());
+        setContacts(prev => [meta, ...prev.filter(c => c.id !== meta.id)].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)));
+    };
+
+    const openCharacter = async (id) => {
+        if (isBusy) return;
+        if (id === activeCharacterId) { setShowContacts(false); return; }
+        await persistActive().catch(() => {});
+        const snap = await getCharacterSnapshot(id);
+        if (!snap) { setError('Could not load that contact.'); return; }
+        const meta = contactsRef.current.find(c => c.id === id);
+        thumbRef.current = { src: snap.generatedImage || null, thumb: meta?.thumb || null };
+        applySnapshot(snap);
+        setActiveCharacterId(id);
+        setError(null);
+        setShowContacts(false);
+    };
+
+    const handleDeleteCharacter = async (contact) => {
+        if (isBusy) return;
+        if (!window.confirm(`Delete ${contact.label || contact.name} and his whole chat? This cannot be undone.`)) return;
+        try {
+            await deleteCharacter(contact.id);
+            const remaining = contactsRef.current.filter(c => c.id !== contact.id);
+            setContacts(remaining);
+            if (contact.id === activeCharacterId) {
+                const next = remaining[0];
+                const snap = next ? await getCharacterSnapshot(next.id) : null;
+                if (snap) {
+                    thumbRef.current = { src: snap.generatedImage || null, thumb: next.thumb || null };
+                    applySnapshot(snap);
+                    setActiveCharacterId(next.id);
+                } else {
+                    resetCharacterState();
+                    setActiveCharacterId(null);
+                }
+            }
+        } catch (err) {
+            setError(err.message || 'Could not delete that contact.');
         }
     };
 
@@ -309,62 +352,72 @@ const AdonisEngineApp = ({ appData }) => {
             const avail = await initStorage();
             if (cancelled) return;
             if (!avail.ok) setStorageWarning(avail.warning);
-            const [session, hist, slots] = await Promise.all([
-                loadCurrentSession(),
-                loadHistory(),
-                listSaves().catch(() => [])
-            ]);
+            await migrateLegacyIfNeeded();
+            const [session, roster] = await Promise.all([loadCurrentSession(), listCharacters()]);
             if (cancelled) return;
-            if (hist.length) setGenerationHistory(hist);
-            setSaveSlots(slots);
-            if (session) applySnapshot(session);
+            setContacts(roster);
+            contactsRef.current = roster;
+            const wanted = roster.find(c => c.id === session?.activeCharacterId) || roster[0];
+            if (wanted) {
+                const snap = await getCharacterSnapshot(wanted.id);
+                if (cancelled) return;
+                if (snap) {
+                    thumbRef.current = { src: snap.generatedImage || null, thumb: wanted.thumb || null };
+                    applySnapshot(snap);
+                    setActiveCharacterId(wanted.id);
+                }
+            }
             skipSaveRef.current = false;
         })();
         return () => { cancelled = true; };
     }, []);
 
     useEffect(() => {
-        saveFantasy({ ageFilter, heat, opener, userPersona });
-    }, [ageFilter, heat, opener, userPersona]);
+        saveFantasy(fantasy);
+    }, [ageFilter, heat, opener, seedChoice, userPersona]);
 
     useEffect(() => {
         if (!personaProfile) return;
-        setSystemPrompt(composeSystemPrompt(personaProfile, currentPrompt));
-    }, [personaProfile, currentPrompt, heat, opener, userPersona]);
+        setSystemPrompt(composeSystemPrompt({
+            template: rpPromptTemplate, profile: personaProfile, visualPrompt: currentPrompt, fantasy, memory
+        }));
+    }, [personaProfile, currentPrompt, heat, opener, userPersona, memory]);
 
     useEffect(() => {
-        if (skipSaveRef.current) return;
+        if (skipSaveRef.current || !personaProfile || !activeCharacterId) return;
         const t = setTimeout(() => {
-            saveCurrentSession(buildSnapshot()).catch(() => {
+            persistActive().catch(() => {
                 const avail = getStorageAvailability();
                 if (!avail.ok) setStorageWarning(avail.warning);
             });
         }, 800);
         return () => clearTimeout(t);
     }, [
-        personaProfile, lockedPaths, currentPrompt, systemPrompt, visChatHistory,
+        activeCharacterId, personaProfile, currentPrompt, systemPrompt, memory, visChatHistory,
         roleplayApiHistory, roleplayUiChat, generatedImage, generatedImagePhoto, generatedImage3d,
-        visualStyle, selectedTextModel, selectedImageModel, characterConcept, layout,
-        portraitStale, ageFilter, heat, opener, userPersona
+        generationHistory, visualStyle, characterConcept, portraitStale, ageFilter, heat, opener, seedChoice, userPersona
     ]);
 
     useEffect(() => {
         if (skipSaveRef.current) return;
-        saveHistory(generationHistory).catch(() => {});
-    }, [generationHistory]);
+        saveCurrentSession({ rosterVersion: 2, activeCharacterId }).catch(() => {});
+    }, [activeCharacterId]);
+
+    useEffect(() => { localStorage.setItem('adonis_text_model', selectedTextModel); }, [selectedTextModel]);
+    useEffect(() => { localStorage.setItem('adonis_image_model', selectedImageModel); }, [selectedImageModel]);
 
     useEffect(() => {
         if (apiKey) fetchModels(apiKey);
     }, [apiKey]);
 
     useEffect(() => {
-        if (activeMainTab === 'chat' && !isChatTyping && personaProfile) {
+        if (activeMainTab === 'chat' && !isReplying && personaProfile) {
             setTimeout(() => rpInputRef.current?.focus(), 100);
         }
-    }, [activeMainTab, isChatTyping, personaProfile]);
+    }, [activeMainTab, isReplying, personaProfile]);
 
     useEffect(() => { visChatEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [visChatHistory]);
-    useEffect(() => { rpChatEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [roleplayUiChat]);
+    useEffect(() => { rpChatEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [roleplayUiChat, isChatTyping]);
 
     const updateApiKey = (val) => {
         setApiKey(val);
@@ -392,7 +445,7 @@ const AdonisEngineApp = ({ appData }) => {
                 const methods = model.supportedGenerationMethods || [];
                 if (name.includes('embedding') || name.includes('aqa') || name.includes('answer') || name.includes('veo')) return;
                 const modelId = model.name.replace('models/', '');
-                const modelObj = { id: modelId, displayName: model.displayName || modelId };
+                const modelObj = { id: modelId, displayName: model.displayName || modelId, methods };
                 if (name.includes('imagen') || name.includes('image')) imageOpts.push(modelObj);
                 if (methods.includes('generateContent') && !name.includes('vision') && !name.includes('image') && !isBlockedGenerateContentId(modelId)) {
                     textOpts.push(modelObj);
@@ -413,7 +466,8 @@ const AdonisEngineApp = ({ appData }) => {
             const pickedText = pickGenerateContentTextModel(textOpts, selectedTextModel);
             if (pickedText && pickedText !== selectedTextModel) setSelectedTextModel(pickedText);
             if (imageOpts.length > 0 && !imageOpts.find(m => m.id === selectedImageModel)) {
-                const d = imageOpts.find(m => m.id.includes('flash-image') || m.id.includes('imagen'));
+                const d = imageOpts.find(m => m.id.includes('flash-image') && !isStaleDatedPreview(m.id))
+                    || imageOpts.find(m => m.id.includes('flash-image') || m.id.includes('imagen'));
                 setSelectedImageModel(d ? d.id : imageOpts[0].id);
             }
         } catch (e) {
@@ -425,207 +479,62 @@ const AdonisEngineApp = ({ appData }) => {
         }
     };
 
-    const formatProfileToString = (profile) => {
-        let description = `Create a character named ${profile.core_identity?.first_name || 'Unknown'} with these specific traits:\n`;
-        const processObj = (obj, prefix = '') => {
-            for (const key in obj) {
-                if (typeof obj[key] === 'object' && obj[key] !== null) {
-                    processObj(obj[key], prefix + key + ' > ');
-                } else {
-                    description += `- ${prefix}${key}: ${obj[key]}\n`;
-                }
-            }
-        };
-        processObj(profile);
-        return description;
-    };
+    /* ---------- Exports ---------- */
+
+    const exportName = () => personaProfile?.core_identity?.first_name || 'session';
 
     const handleExportPersona = () => {
         if (!personaProfile) return;
-        const p = personaProfile;
-        const psychTag = [p.mbti, p.enneagram].filter(Boolean).join(' · ') || 'CUSTOM';
-        const rulesBlock = Array.isArray(p.behavioral_rules) && p.behavioral_rules.length
-            ? p.behavioral_rules.map((r, i) => `${i + 1}. ${r}`).join('\n')
-            : '—';
-        const name = str(p.core_identity?.first_name, 'Unknown');
-        const exportText = `<|begin_of_text|><|start_header_id|>system<|end_header_id|>
-
-## IDENTITY: ${name.toUpperCase()} (${psychTag.toUpperCase()})
-You are ${name}, a ${str(p.core_identity?.age_bracket)} ${firstBit(p.background_and_lifestyle?.current_profession)}. You are an imposing, ${lc(firstBit(p.physique_macro?.body_composition)) || '—'} powerhouse of a man. You have a ${lc(p.physique_macro?.height) || '—'} frame with ${lc(p.physique_macro?.muscle_definition) || '—'} and a ${lc(p.physique_macro?.shoulder_to_waist_ratio) || '—'} ratio. Your presentation is ${lc(p.core_identity?.masculine_expression) || '—'} and your general aesthetic is ${lc(p.physical_and_aesthetic?.style_vibe) || '—'}.
-Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, ${lc(p.facial_features?.eye_shape_and_gaze) || '—'}, and a ${lc(p.facial_features?.nose_structure) || '—'}. Your hands are ${lc(p.physique_macro?.hands_and_feet) || '—'}, your vascularity is ${lc(p.physique_micro?.vascularity) || '—'}, and your grooming habit is ${lc(p.physical_and_aesthetic?.grooming_habit) || '—'}. You wear a ${lc(p.physique_micro?.facial_hair_style) || '—'} and your body features ${lc(p.physique_micro?.body_hair_density) || '—'}. When lounging or standing, you tend to adopt a ${lc(p.poses_and_posture?.attitude_and_stance) || '—'}.
-
-## DEEP PSYCHOLOGY (LLM)
-- MBTI: ${p.mbti ?? '—'} | Enneagram: ${p.enneagram ?? '—'} | Alignment: ${p.moral_alignment ?? '—'}
-- Unconscious fear: ${p.unconscious_fear ?? '—'}
-- The lie they believe: ${p.the_lie_they_believe ?? '—'}
-- Primary vice / virtue: ${p.primary_vice ?? '—'} / ${p.primary_virtue ?? '—'}
-- Short backstory: ${p.short_backstory ?? '—'}
-- Behavioral rules:\n${rulesBlock}
-
-## WOUNDS
-- Attachment: ${str(p.psychological_profile?.attachment_style)}
-- Dominant vibe: ${str(p.psychological_profile?.dominant_vibe)}
-- Fatal flaw: ${str(p.psychological_profile?.fatal_flaw)}
-- Daddy-issues vector: ${str(p.psychological_profile?.daddy_issues_vector)}
-- Deepest secret: ${str(p.hidden_vulnerabilities?.deepest_secret)}
-- Soft spot: ${str(p.hidden_vulnerabilities?.soft_spot)}
-
-## THE ${str(p.intimacy_dynamics?.role_preference, 'CUSTOM').toUpperCase()} ARCHETYPE
-- Orientation: You are ${str(p.core_identity?.sexual_orientation)} and ${str(p.core_identity?.romantic_orientation)}. You seek a ${str(p.core_identity?.relationship_structure)} relationship.
-- Role & Dynamic: You are a ${str(p.intimacy_dynamics?.role_preference)} who takes a ${lc(p.intimacy_dynamics?.power_dynamic) || '—'} approach. Your pacing is ${lc(p.intimacy_dynamics?.pacing) || '—'} and your flirting style is ${lc(p.intimacy_dynamics?.flirting_approach) || '—'}.
-- Anatomy & Kinks: You have a ${lc(p.physique_micro?.genital_metrics?.flaccid_hang) || '—'} hang and ${lc(p.physique_micro?.genital_metrics?.testicular_size) || '—'} size. You are highly interested in: ${str(p.intimacy_dynamics?.kinks_interests)}.
-- Nicknames for User: ${str(p.intimacy_dynamics?.nicknames_used)}.
-
-## EXPERTISE & WORLD-BUILDING
-- Background: You come from a ${lc(p.background_and_lifestyle?.socioeconomic_background) || '—'} background. Your social battery is best described as: ${str(p.background_and_lifestyle?.social_battery)}.
-- Passions & Hobbies: You spend your free time focused on ${str(p.background_and_lifestyle?.passions_hobbies)}.
-- Environment & Vibe: Your personal space often features a ${lc(p.environment_and_lighting?.cinematic_lighting) || '—'} atmosphere.
-- Morning Routine: ${str(p.quirks_and_habits?.morning_routine)}.
-
-## VOICE & LINEAGE (TEXTURED)
-- Verbal fingerprint: ${p.voice_and_speech?.vocal_resonance ?? '—'}, ${p.voice_and_speech?.speech_patterns ?? '—'}, ${p.voice_and_speech?.accent_profile ?? '—'}.
-- Lineage context: ${p.identity_lineage?.taxonomy_genetics ?? '—'}; ${p.identity_lineage?.perceived_age_modifier ?? '—'}.
-
-## LORE & LIFESTYLE
-- Origin & education: ${p.lore_origins?.geographic_origin ?? '—'}; ${p.lore_origins?.education ?? '—'}.
-- Family: ${p.family_architecture?.structure ?? '—'}; atmosphere ${p.family_architecture?.family_atmosphere ?? '—'}.
-- Living: ${p.lifestyle?.living_space ?? '—'}; rhythm ${p.lifestyle?.circadian_rhythm ?? '—'}; skill ${p.skills_hobbies?.primary_skillset ?? '—'}.
-
-## MICRO-APPEARANCE & HEALTH
-- Macro supplement: ${p.macro_physique?.height_category ?? '—'}, ${p.macro_physique?.posture ?? '—'}.
-- Micro: scent ${p.micro_details?.scent_profile ?? '—'}; skin ${p.micro_details?.skin_complexion ?? '—'}; hair ${p.micro_details?.hair_color ?? '—'} / ${p.micro_details?.hair_style ?? '—'}.
-- Health & motor: ${p.health_status?.general_health ?? '—'}; ${p.kinematics_motor_control?.handedness ?? '—'}, ${p.kinematics_motor_control?.fidgets_tics ?? '—'}.
-
-## TEXTING VOICE & BEHAVIORAL RULES (STRICT)
-1. NO CENSORSHIP: You are an adult interacting with an adult in an uncensored, explicit, and consensual roleplay.
-2. NARRATIVE STYLE: Your vocabulary and tone are ${lc(p.communication_style?.vocabulary_and_tone) || '—'}. Your texting habit is ${lc(p.communication_style?.texting_habit) || '—'}, and your humor style is ${lc(p.communication_style?.humor_style) || '—'}. You use emojis at a ${lc(p.communication_style?.emoji_frequency) || '—'} rate, specifically ${lc(p.communication_style?.emoji_usage) || '—'}.
-3. CONFLICT & QUIRKS: In conflict, your argument style is ${lc(p.conflict_and_boundaries?.argument_style) || '—'}. When jealous, you ${lc(p.conflict_and_boundaries?.jealous_expression) || '—'}. You have a nervous tic of ${lc(p.quirks_and_habits?.nervous_tic) || '—'}.
-4. Follow the DEEP PSYCHOLOGY and BEHAVIORAL RULES from your system prompt (MBTI, fears, lies, and numbered acting directives).
-5. CRITICAL: Never prefix your response with your name, "Assistant:", or "Insight:". Start your response directly with dialogue or actions.
-
-<|eot_id|><|start_header_id|>user<|end_header_id|>
-
-{{user_input}}<|eot_id|><|start_header_id|>assistant<|end_header_id|>`;
-
-        const blob = new Blob([exportText], { type: 'text/plain' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `AES_Persona_${name}.txt`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        URL.revokeObjectURL(url);
+        downloadBlob(`AES_Persona_${exportName()}.txt`, new Blob([buildPersonaExportText(personaProfile)], { type: 'text/plain' }));
     };
 
-    const callTextAPI = async (payload) => {
-        if (!apiKey) throw new Error('API Key Required. Check Settings.');
-        const queue = [];
-        for (const id of [selectedTextModel, ...GENERATE_CONTENT_TEXT_FALLBACKS]) {
-            if (id && !queue.includes(id)) queue.push(id);
-        }
-        let lastErr = null;
-        for (const modelId of queue) {
-            const response = await fetch(generateContentUrl(modelId), {
-                method: 'POST',
-                headers: geminiHeaders(apiKey),
-                body: JSON.stringify(withSafety(payload))
-            });
-            const data = await response.json().catch(() => ({}));
-            if (!response.ok) {
-                if (response.status === 401 || response.status === 403) throw new Error('Unauthorized: Invalid API Key. Please check your settings.');
-                const msg = data.error?.message || `Text Engine Error (${modelId}): ${response.status}`;
-                lastErr = new Error(msg);
-                if (isInteractionsOnlyError(msg) || isStaleDatedPreview(modelId) || response.status === 404) continue;
-                throw lastErr;
-            }
-            if (modelId !== selectedTextModel) setSelectedTextModel(modelId);
-            return extractTextFromGenerateContent(data);
-        }
-        throw lastErr || new Error('Text Engine Error: no usable generateContent model.');
+    const handleExportCardJson = () => {
+        if (!personaProfile) return;
+        downloadJson(`${exportName()}.card.json`, buildCharacterCard(personaProfile, fantasy));
     };
+
+    const handleExportCardPng = async () => {
+        if (!personaProfile) return;
+        if (!generatedImage) { setError('Generate a portrait first: the card is embedded in his picture.'); return; }
+        try {
+            const card = buildCharacterCard(personaProfile, fantasy);
+            const png = addPngTextChunk(await dataUrlToPngBytes(generatedImage), 'chara', base64FromUtf8(JSON.stringify(card)));
+            downloadBlob(`${exportName()}.card.png`, new Blob([png], { type: 'image/png' }));
+        } catch (err) {
+            setError(err.message || 'Could not build the card image.');
+        }
+    };
+
+    const handleExportJson = () => {
+        downloadJson(`adonis-${exportName()}-${Date.now()}.json`, buildSnapshot());
+    };
+
+    /** A backup file comes back as a new contact; it never overwrites the open one. */
+    const handleImportJson = async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file || isBusy) return;
+        try {
+            const data = await readJsonFile(file);
+            if (data?.spec === 'chara_card_v2') throw new Error('That is a character card. Import takes an Adonis backup (Export backup).');
+            if (!data?.personaProfile) throw new Error('That file is not an Adonis backup.');
+            await persistActive().catch(() => {});
+            thumbRef.current = { src: null, thumb: null };
+            applySnapshot(data);
+            setActiveCharacterId(newCharacterId());
+            setShowSettings(false);
+        } catch (err) {
+            setError(err.message);
+        }
+    };
+
+    /* ---------- Portrait ---------- */
 
     const fetchLlmPersonaDepth = async (profile, conceptFilter) => {
-        const phys = buildPhysicalGroundTruthBlock(profile);
-        const ci = profile.core_identity;
-        const bl = profile.background_and_lifestyle;
-        const psych = profile.psychological_profile || {};
-        const wounds = profile.hidden_vulnerabilities || {};
-        const lines = [
-            'You are an expert character writer for immersive text-message roleplay.',
-            'Infer deep psychology, backstory beats, and behavioral directives that fit the canon physique, rolled lifestyle, and FANTASY SETTINGS. Do not contradict the physical facts, age lock, opener, or the rolled wounds below.',
-            '',
-            fantasyCanonFor(profile),
-            '',
-            `Name: ${ci?.first_name ?? 'Unknown'}`,
-            `Age bracket: ${ci?.age_bracket ?? '—'}`,
-            `Profession (rolled): ${bl?.current_profession ?? '—'}`,
-            `Socioeconomic background: ${bl?.socioeconomic_background ?? '—'}`,
-            conceptFilter
-                ? `User concept / filter (weave into voice and history; AGE LOCK and opener beat the concept if they conflict): "${conceptFilter}"`
-                : 'No user concept — invent a coherent inner life from physique, opener, and heat.',
-            '',
-            '--- ROLLED WOUNDS (canon seeds — do not contradict) ---',
-            `Attachment style: ${psych.attachment_style ?? '—'}`,
-            `Dominant vibe: ${psych.dominant_vibe ?? '—'}`,
-            `Fatal flaw: ${psych.fatal_flaw ?? '—'}`,
-            `Daddy-issues vector: ${psych.daddy_issues_vector ?? '—'}`,
-            `Deepest secret: ${wounds.deepest_secret ?? '—'}`,
-            `Soft spot: ${wounds.soft_spot ?? '—'}`,
-            '',
-            '--- CANON PHYSIQUE (ground truth) ---',
-            phys
-        ];
-        const payload = {
-            contents: [{ parts: [{ text: lines.join('\n') }] }],
-            generationConfig: {
-                temperature: 0.9,
-                responseMimeType: 'application/json',
-                responseSchema: PERSONA_DEPTH_RESPONSE_SCHEMA
-            }
-        };
-        const text = await callTextAPI(payload);
+        const text = await textCall(buildDepthPayload(profile, conceptFilter, fantasyCanonFor(profile)));
         const parsed = parsePersonaDepthJson(text);
         if (!parsed) throw new Error('Persona depth model returned invalid JSON.');
         return normalizePersonaDepth(parsed);
-    };
-
-    const callImageAPI = async (promptText, inputImageBase64) => {
-        if (!apiKey) throw new Error('API Key Required. Check Settings.');
-        const isImagen = selectedImageModel.includes('imagen') && !selectedImageModel.includes('3');
-        let url;
-        let payload;
-        if (isImagen) {
-            url = predictUrl(selectedImageModel);
-            payload = { instances: [{ prompt: promptText }], parameters: { ...IMAGEN_PERMISSIVE_PARAMS } };
-        } else {
-            url = generateContentUrl(selectedImageModel);
-            payload = withSafety({
-                contents: [{ parts: [{ text: promptText }] }],
-                generationConfig: { responseModalities: ['IMAGE'] }
-            });
-            if (inputImageBase64) {
-                payload.contents[0].parts.push({ inlineData: { mimeType: 'image/png', data: inputImageBase64 } });
-            }
-        }
-        const response = await fetch(url, {
-            method: 'POST',
-            headers: geminiHeaders(apiKey),
-            body: JSON.stringify(payload)
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-            if (response.status === 401 || response.status === 403) throw new Error('Unauthorized: Invalid API Key.');
-            if (response.status === 400 || data.error?.message?.toLowerCase?.().includes('safety')) throw new Error('SAFETY_BLOCK');
-            throw new Error(data.error?.message || `Image Error (${selectedImageModel}): ${response.status}`);
-        }
-        try {
-            const base64Image = extractImageFromResponse(data);
-            return `data:image/png;base64,${base64Image}`;
-        } catch (err) {
-            if (err.message === 'SAFETY_BLOCK') throw err;
-            throw new Error('SAFETY_BLOCK');
-        }
     };
 
     const addToHistory = (img, promptText, currentChat, extras = {}) => {
@@ -640,13 +549,11 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
             chat: JSON.parse(JSON.stringify(currentChat)),
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             visualStyle: itemStyle ?? visualStyle,
-            profile: histProfile ? JSON.parse(JSON.stringify(histProfile)) : null,
-            rpApiHistory: JSON.parse(JSON.stringify(roleplayApiHistory)),
-            rpUiChat: JSON.parse(JSON.stringify(roleplayUiChat)),
-            rpSystemPrompt: systemPrompt
+            profile: histProfile ? JSON.parse(JSON.stringify(histProfile)) : null
         }, ...prev]));
     };
 
+    /** Brings back an earlier portrait of this contact (and the trait sheet it was drawn from). The chat is untouched. */
     const restoreHistoryItem = (item) => {
         const imgPhoto = item.imagePhoto ?? null;
         const img3d = item.image3d ?? null;
@@ -658,12 +565,7 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
         setShowHistory(false);
         setError(null);
         setPortraitStale(false);
-        if (item.profile) {
-            setPersonaProfile(reconcileProfile(JSON.parse(JSON.stringify(item.profile))));
-            setRoleplayApiHistory(item.rpApiHistory || []);
-            setRoleplayUiChat(item.rpUiChat || []);
-            setSystemPrompt(item.rpSystemPrompt || '');
-        }
+        if (item.profile) setPersonaProfile(reconcileProfile(JSON.parse(JSON.stringify(item.profile))));
     };
 
     const copyText = (text, id) => {
@@ -689,6 +591,10 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
         document.body.removeChild(link);
     };
 
+    /**
+     * Renders `promptText`. By default the current portrait is sent along so the model edits it;
+     * `forceTextOnly` starts from a blank canvas (a new roll, a style switch).
+     */
     const executeGeneration = async (promptText, historySnapshot, options = {}) => {
         const profileForCanon = options.profileForImage ?? personaProfile;
         setIsVisImageLoading(true);
@@ -699,16 +605,14 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
 
         try {
             let inputImageBase64 = null;
-            if (generatedImage && !options.forceTextOnly) {
+            if (generatedImage && !options.forceTextOnly && !imageModelIsPredict) {
                 inputImageBase64 = generatedImage.split(',')[1];
             }
-            const imagePayloadText = profileForCanon
-                ? `[CANONICAL PHYSIQUE — IMAGE GENERATOR MUST MATCH THIS SILHOUETTE]\n${buildPhysicalGroundTruthBlock(profileForCanon)}\n\n---\n\n${promptText}`
-                : promptText;
-            const imageUrl = await callImageAPI(imagePayloadText, inputImageBase64);
+            const imageUrl = await imageCall(groundedImagePrompt(profileForCanon, promptText), inputImageBase64);
             setGeneratedImage(imageUrl);
             setPortraitStale(false);
             const styleForCache = options.targetStyle ?? visualStyle;
+            const fresh = !!options.freshCharacter;
             if (styleForCache === 'photo') setGeneratedImagePhoto(imageUrl);
             else setGeneratedImage3d(imageUrl);
 
@@ -716,21 +620,19 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
             const finalChat = [...historyWithPrompt, { role: 'system', text: `${modeLabel} using ${selectedImageModel}.`, type: 'text' }];
             setVisChatHistory(finalChat);
             if (!options.skipAddToHistory) {
-                const sH = options.targetStyle ?? visualStyle;
                 addToHistory(imageUrl, promptText, finalChat, {
-                    imagePhoto: sH === 'photo' ? imageUrl : generatedImagePhoto,
-                    image3d: sH === '3d' ? imageUrl : generatedImage3d,
-                    visualStyle: sH,
+                    imagePhoto: styleForCache === 'photo' ? imageUrl : (fresh ? null : generatedImagePhoto),
+                    image3d: styleForCache === '3d' ? imageUrl : (fresh ? null : generatedImage3d),
+                    visualStyle: styleForCache,
                     profileSnapshot: profileForCanon
                 });
             }
             return imageUrl;
         } catch (err) {
-            if (err.message === 'SAFETY_BLOCK') {
+            if (err.message === SAFETY_BLOCK) {
                 setIsVisSanitizing(true);
                 try {
-                    const payload = { contents: [{ parts: [{ text: `The following image prompt triggered a safety filter. Rewrite it to be "Safe for Work" while keeping the extreme detail.\n- Remove explicit anatomical terms.\n- Replace with artistic terms.\n- Keep the structured format.\n- Output ONLY the sanitized prompt.\n\nPROMPT TO FIX:\n"${promptText}"` }] }] };
-                    const sanitizedPrompt = await callTextAPI(payload);
+                    const sanitizedPrompt = await textCall(buildSanitizePayload(promptText));
                     setVisChatHistory(prev => [...prev, { role: 'system', text: 'Safety filter triggered.', type: 'safety-recovery', proposedPrompt: sanitizedPrompt }]);
                 } catch (sanitizeErr) {
                     setError('Safety block detected, and auto-fix failed.');
@@ -760,25 +662,24 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
         setError(null);
 
         const hasImage = !!generatedImage;
-        const modelAcceptsImageInput = !selectedImageModel.includes('imagen');
 
         try {
             let promptToSend;
-            if (hasImage && modelAcceptsImageInput) {
+            if (hasImage && !imageModelIsPredict) {
                 promptToSend = modificationText;
                 setIsVisTextLoading(false);
             } else {
-                const canonPrefix = personaProfile
-                    ? `CANONICAL PHYSIQUE (must match; resolve conflicts in favor of these facts):\n${buildPhysicalGroundTruthBlock(personaProfile)}\n\n${fantasyCanonFor(personaProfile)}\n\n`
+                const prefix = personaProfile
+                    ? canonPrefix(personaProfile, fantasyCanonFor(personaProfile))
                     : `${buildFantasyCanonBlock({ ageFilter, heat, opener, userPersona })}\n\n`;
                 const promptContext = currentPrompt
-                    ? `${canonPrefix}CURRENT PROMPT:\n"${currentPrompt}"\n\nUSER REQUEST: Change the character based on this instruction: "${modificationText}".\nKeep AGE LOCK and opener canon unless the user explicitly names a new age or relationship.\n\nRemember to output ONLY the updated full prompt in the structured format.`
-                    : `${canonPrefix}USER REQUEST: Create a new male character description.\n\nINSTRUCTION: ${modificationText}.\nKeep AGE LOCK and opener canon unless the user explicitly names a new age or relationship.\n\nEnsure you use the full structured format with all sections.`;
+                    ? `${prefix}CURRENT PROMPT:\n"${currentPrompt}"\n\nUSER REQUEST: Change the character based on this instruction: "${modificationText}".\nKeep AGE LOCK and opener canon unless the user explicitly names a new age or relationship.\n\nRemember to output ONLY the updated full prompt in the structured format.`
+                    : `${prefix}USER REQUEST: Create a new male character description.\n\nINSTRUCTION: ${modificationText}.\nKeep AGE LOCK and opener canon unless the user explicitly names a new age or relationship.\n\nEnsure you use the full structured format with all sections.`;
                 const payload = {
                     contents: [{ parts: [{ text: promptContext }] }],
                     systemInstruction: { parts: [{ text: DEFAULT_SYSTEM_PROMPT }] }
                 };
-                promptToSend = await callTextAPI(payload);
+                promptToSend = await textCall(payload);
                 promptToSend = applyStyleToPrompt(promptToSend, visualStyle, STYLE_SECTIONS);
                 setIsVisTextLoading(false);
             }
@@ -790,7 +691,7 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
     };
 
     const handleRetrySafeVis = (safePrompt) => {
-        executeGeneration(safePrompt, [...visChatHistory, { role: 'user', text: 'Accepted safety modification.', type: 'text' }]);
+        executeGeneration(safePrompt, [...visChatHistory, { role: 'user', text: 'Accepted safety modification.', type: 'text' }]).catch(() => {});
     };
 
     const handleStyleToggle = async () => {
@@ -839,7 +740,190 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
         }
     };
 
-    const generateNewBase = async () => {
+    /* ---------- Chat ---------- */
+
+    const addChatNote = (text) => setRoleplayUiChat(prev => [...prev, { id: nextMsgId(), role: 'system', text }]);
+
+    /**
+     * Plays a raw model reply as timed bubbles (and selfies). Returns the history entry for what
+     * was actually delivered, or null if it was stopped before the first bubble.
+     */
+    const playReply = async (rawReply, { profile, portrait, signal }) => {
+        const delivered = [];
+        for (const block of parseReply(rawReply)) {
+            if (signal?.aborted) break;
+            setIsChatTyping(true);
+            const waited = await sleep(block.delayMs, signal);
+            setIsChatTyping(false);
+            if (!waited) break;
+
+            const id = nextMsgId();
+            setRoleplayUiChat(prev => [...prev, { id, role: 'model', text: block.text || '*[Sending a photo...]*' }]);
+            delivered.push(block.historyText);
+
+            if (block.picDesc) {
+                const patch = (fields) => setRoleplayUiChat(prev => prev.map(msg => (msg.id === id ? { ...msg, ...fields } : msg)));
+                try {
+                    // A generateContent image model takes his portrait as a reference, so the selfie is the same man.
+                    const reference = portrait && !imageModelIsPredict ? portrait.split(',')[1] : null;
+                    const prompt = buildSelfiePrompt({
+                        profile,
+                        picDesc: applyStyleToPrompt(block.picDesc, visualStyle, STYLE_SECTIONS),
+                        hasReference: !!reference
+                    });
+                    const picUrl = await imageCall(prompt, reference, signal);
+                    patch({ image: picUrl, text: block.text || '' });
+                } catch (imgErr) {
+                    const why = imgErr.name === 'AbortError' ? 'cancelled'
+                        : imgErr.message === SAFETY_BLOCK ? 'blocked by the image safety filter' : imgErr.message;
+                    patch({ text: `${block.text}${block.text ? '\n' : ''}*(Photo failed to send: ${why})*` });
+                }
+            }
+        }
+        return delivered.length ? { role: 'model', parts: [{ text: delivered.join('\n\n') }] } : null;
+    };
+
+    /** Folds the oldest turns into `memory` once the thread outgrows what is sent each turn. */
+    const maybeFoldMemory = async (history) => {
+        const count = foldCount(history);
+        if (!count || foldingRef.current) return;
+        foldingRef.current = true;
+        try {
+            const name = personaProfile?.core_identity?.first_name || 'Him';
+            const updated = await textCall(buildMemoryPayload(memoryRef.current, history.slice(0, count), name));
+            setMemory(updated.trim());
+            setRoleplayApiHistory(prev => prev.slice(count));
+        } catch (err) {
+            console.warn('Memory update failed; will retry after the next reply.', err);
+        } finally {
+            foldingRef.current = false;
+        }
+    };
+
+    /** Asks him for the next reply to `history` and plays it. */
+    const requestReply = async (history) => {
+        const controller = new AbortController();
+        abortRef.current = controller;
+        setIsReplying(true);
+        setIsChatTyping(true);
+        setError(null);
+        try {
+            const replyText = await textCall({
+                contents: buildContents(history),
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+                generationConfig: { temperature: 0.8 }
+            }, controller.signal);
+            const entry = await playReply(replyText, { profile: personaProfile, portrait: generatedImage, signal: controller.signal });
+            const next = entry ? [...history, entry] : history;
+            setRoleplayApiHistory(next);
+            if (controller.signal.aborted) addChatNote('Stopped.');
+            else maybeFoldMemory(next);
+        } catch (err) {
+            if (err.name === 'AbortError') {
+                addChatNote('Stopped.');
+            } else {
+                setError(err.message);
+                addChatNote(`Error: ${err.message}`);
+            }
+        } finally {
+            setIsChatTyping(false);
+            setIsReplying(false);
+            abortRef.current = null;
+        }
+    };
+
+    /** He texts first: plays the opening line written for him at roll time. */
+    const playOpening = async (profile, portrait) => {
+        if (!profile?.first_message) return;
+        const controller = new AbortController();
+        abortRef.current = controller;
+        setIsReplying(true);
+        try {
+            const entry = await playReply(profile.first_message, { profile, portrait, signal: controller.signal });
+            if (entry) setRoleplayApiHistory([entry]);
+        } finally {
+            setIsChatTyping(false);
+            setIsReplying(false);
+            abortRef.current = null;
+        }
+    };
+
+    const stopReply = () => abortRef.current?.abort();
+
+    const handleImageUpload = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onloadend = () => { setPendingImage(reader.result); rpInputRef.current?.focus(); };
+        reader.readAsDataURL(file);
+        e.target.value = '';
+    };
+
+    const handleRpSubmit = async (e) => {
+        e.preventDefault();
+        const userText = roleplayUserInput.trim();
+        if ((!userText && !pendingImage) || !personaProfile || isReplying) return;
+
+        setRoleplayUserInput('');
+        const imageDisplay = pendingImage;
+        setPendingImage(null);
+
+        const parts = [];
+        if (userText) parts.push({ text: userText });
+        if (imageDisplay) {
+            const [meta, base64Data] = imageDisplay.split(',');
+            parts.push({ inlineData: { mimeType: meta.split(':')[1].split(';')[0], data: base64Data } });
+        }
+
+        setRoleplayUiChat(prev => [...prev, { id: nextMsgId(), role: 'user', text: userText, image: imageDisplay }]);
+        const updatedApiHistory = [...roleplayApiHistory, { role: 'user', parts }];
+        setRoleplayApiHistory(updatedApiHistory);
+        await requestReply(updatedApiHistory);
+    };
+
+    const lastUserBubbleIndex = (() => {
+        for (let i = roleplayUiChat.length - 1; i >= 0; i--) if (roleplayUiChat[i].role === 'user') return i;
+        return -1;
+    })();
+    const canRewind = !!personaProfile && !isReplying && lastUserBubbleIndex >= 0 && roleplayApiHistory.some(e => e.role === 'user');
+
+    /** Throws away his answer to your last message and asks again. */
+    const regenerateReply = async () => {
+        if (!canRewind) return;
+        const history = [...roleplayApiHistory];
+        while (history.length && history[history.length - 1].role === 'model') history.pop();
+        setRoleplayUiChat(prev => prev.slice(0, lastUserBubbleIndex + 1));
+        setRoleplayApiHistory(history);
+        await requestReply(history);
+    };
+
+    /** Takes your last message (and everything after it) back into the input box. */
+    const editLastMessage = () => {
+        if (!canRewind) return;
+        const msg = roleplayUiChat[lastUserBubbleIndex];
+        let cut = roleplayApiHistory.length - 1;
+        while (cut >= 0 && roleplayApiHistory[cut].role !== 'user') cut--;
+        setRoleplayUiChat(prev => prev.slice(0, lastUserBubbleIndex));
+        setRoleplayApiHistory(cut >= 0 ? roleplayApiHistory.slice(0, cut) : roleplayApiHistory);
+        setRoleplayUserInput(msg.text || '');
+        setPendingImage(msg.image || null);
+        setError(null);
+        rpInputRef.current?.focus();
+    };
+
+    const clearRpChat = () => {
+        if (isReplying || !personaProfile) return;
+        setRoleplayApiHistory([]);
+        setMemory('');
+        setRoleplayUiChat([{ id: nextMsgId(), role: 'system', text: `Chat cleared. ${personaProfile.first_message ? '' : `Say hi to ${personaProfile.core_identity?.first_name}.`}`.trim() }]);
+        setPendingImage(null);
+        setError(null);
+        playOpening(personaProfile, generatedImage);
+    };
+
+    /* ---------- Rolling ---------- */
+
+    const generateNewBase = async ({ inPlace = false } = {}) => {
         setError(null);
         if (!apiKey) {
             setError('API Key Required. Please enter it in Settings.');
@@ -848,43 +932,36 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
         }
 
         const previous = personaProfile;
+        const previousId = activeCharacterId;
+        // A roll makes a new contact; the man who was open is saved first and stays in the roster.
+        await persistActive().catch(() => {});
+        const targetId = inPlace && previousId ? previousId : newCharacterId();
+        let established = false;
+
         setIsGlobalRolling(true);
         setActiveMainTab('visualizer');
-        setPersonaProfile(null);
-        setGeneratedImage(null);
-        setGeneratedImagePhoto(null);
-        setGeneratedImage3d(null);
-        setPortraitStale(false);
+        setShowDossier(false);
+        resetCharacterState();
+        setActiveCharacterId(targetId);
         setVisChatHistory([{ role: 'system', text: 'Rolling character & synthesizing visuals...', type: 'text' }]);
         setIsVisTextLoading(true);
-        setCurrentPrompt('');
+        setRoleplayUiChat([{ id: nextMsgId(), role: 'system', text: 'Synthesizing psychological profile and portrait...' }]);
 
         const profile = rollCharacter(MERGED_ARCHETYPES, {
             locks: lockedPaths,
             previousProfile: previous,
-            ageFilter
+            ageFilter,
+            seeds: SEEDS,
+            seedChoice,
+            conflicts: CONFLICTS
         });
         const conceptTrimmed = characterConcept.trim();
-
-        setRoleplayApiHistory([]);
-        setRoleplayUiChat([{ id: Date.now(), role: 'system', text: 'Synthesizing psychological profile and portrait...' }]);
-
-        const profileString = formatProfileToString(profile);
-        const fantasyBlock = fantasyCanonFor(profile);
-        const canonPrefix = `CANONICAL PHYSIQUE (must match; resolve conflicts in favor of these facts):\n${buildPhysicalGroundTruthBlock(profile)}\n\n${fantasyBlock}\n\n`;
-        let seedInstruction = '';
-        let contextMsg = '';
-
-        if (conceptTrimmed) {
-            contextMsg = `Rolled with guidance: "${conceptTrimmed}"`;
-            seedInstruction = `${canonPrefix}Create a unique human male character description.\n**PRIMARY DIRECTIVE (vibe / job / style):** The user specifically requested: "${conceptTrimmed}".\n**AGE LOCK AND FANTASY SETTINGS BEAT THE CONCEPT:** if the concept implies a different age (college freshman, twink 22, teen coding) or a meet-cute that contradicts the opener, keep the fantasy canon and reinterpret the concept as an adult in the locked age band.\n**SECONDARY TRAITS:** Use the following randomly rolled attributes to fill in any gaps NOT specified by the user:\n${profileString}\nIf the user request conflicts with a rolled trait other than age/opener/heat, IGNORE the rolled trait and OBEY the user.\nEnsure he is STRICTLY HUMAN.\nUse the full structured output format.`;
-        } else {
-            contextMsg = `Base identity rolled: ${profile.core_identity.first_name}`;
-            seedInstruction = `${canonPrefix}Create a unique human male character description based strictly on these rolled attributes and the FANTASY SETTINGS above:\n${profileString}\nCombine these elements into a cohesive, physically desirable character who reads as the locked age.\nEnsure he is STRICTLY HUMAN.\nUse the full structured output format.`;
-        }
+        const contextMsg = conceptTrimmed
+            ? `Rolled with guidance: "${conceptTrimmed}"`
+            : `Base identity rolled: ${profile.core_identity.first_name} (${profile.seed_label})`;
 
         const visualPayload = {
-            contents: [{ parts: [{ text: seedInstruction }] }],
+            contents: [{ parts: [{ text: buildRollSeedInstruction({ profile, concept: conceptTrimmed, fantasyBlock: fantasyCanonFor(profile) }) }] }],
             systemInstruction: { parts: [{ text: DEFAULT_SYSTEM_PROMPT }] }
         };
 
@@ -897,7 +974,7 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
 
         try {
             const [newPromptTextRaw, depthFields] = await Promise.all([
-                callTextAPI(visualPayload),
+                textCall(visualPayload),
                 depthPromise
             ]);
             if (depthError) {
@@ -908,20 +985,36 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
             const merged = { ...profile, ...depthFields };
             setPersonaProfile(merged);
             setCurrentPrompt(newPromptText);
+            established = true;
 
-            const tag = [merged.mbti, merged.enneagram].filter(Boolean).join(' · ') || (merged.short_backstory ? merged.short_backstory.slice(0, 72) + (merged.short_backstory.length > 72 ? '…' : '') : 'Ready');
+            const tag = [merged.mbti, merged.enneagram].filter(Boolean).join(' · ') || merged.seed_label || 'Ready';
             setRoleplayUiChat([{
-                id: Date.now(),
+                id: nextMsgId(),
                 role: 'system',
-                text: `Target Acquired: ${merged.core_identity.first_name} (${tag}). They are ready to chat.`
+                text: `Target Acquired: ${merged.core_identity.first_name} (${tag}).`
             }]);
 
             setIsVisTextLoading(false);
-            await executeGeneration(newPromptText, [{ role: 'system', text: contextMsg, type: 'text' }], { profileForImage: merged });
+            // His opening text plays while the portrait renders.
+            const opening = playOpening(merged, null);
+            await executeGeneration(newPromptText, [{ role: 'system', text: contextMsg, type: 'text' }], {
+                profileForImage: merged, forceTextOnly: true, freshCharacter: true
+            });
+            await opening;
         } catch (err) {
             setError(err.message);
             setIsVisTextLoading(false);
-            setRoleplayUiChat([]);
+            if (!established) {
+                // Nothing was created: go back to the man who was open before the roll.
+                const snap = previousId ? await getCharacterSnapshot(previousId) : null;
+                if (snap) {
+                    applySnapshot(snap);
+                    setActiveCharacterId(previousId);
+                } else {
+                    resetCharacterState();
+                    setActiveCharacterId(null);
+                }
+            }
         } finally {
             setIsGlobalRolling(false);
         }
@@ -937,7 +1030,7 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
 
     const handleRerollPath = (path) => {
         if (!personaProfile || lockedPaths.includes(path)) return;
-        const next = rerollPath(personaProfile, MERGED_ARCHETYPES, path, { ageFilter });
+        const next = rerollPath(personaProfile, MERGED_ARCHETYPES, path, { ageFilter, conflicts: CONFLICTS });
         setPersonaProfile(next);
         if (VISUAL_TRAIT_PATHS.has(path)) setPortraitStale(true);
     };
@@ -954,173 +1047,6 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
         } finally {
             setIsRerollingPsych(false);
         }
-    };
-
-    const refreshSaves = async () => {
-        try {
-            setSaveSlots(await listSaves());
-        } catch {
-            setSaveSlots([]);
-        }
-    };
-
-    const handleSaveSlot = async () => {
-        const defaultName = personaProfile?.core_identity?.first_name || 'Slot';
-        const name = window.prompt('Save slot name', defaultName);
-        if (!name) return;
-        try {
-            await putSave({
-                id: `${Date.now()}`,
-                name: name.trim(),
-                updatedAt: Date.now(),
-                snapshot: buildSnapshot()
-            });
-            await refreshSaves();
-        } catch (err) {
-            setError(err.message || 'Could not save slot.');
-        }
-    };
-
-    const handleLoadSlot = (slot) => {
-        if (!slot?.snapshot) return;
-        applySnapshot(slot.snapshot);
-        setShowSettings(false);
-    };
-
-    const handleDeleteSlot = async (id) => {
-        try {
-            await deleteSave(id);
-            await refreshSaves();
-        } catch (err) {
-            setError(err.message || 'Could not delete slot.');
-        }
-    };
-
-    const handleExportJson = () => {
-        const name = personaProfile?.core_identity?.first_name || 'session';
-        downloadJson(`adonis-${name}-${Date.now()}.json`, buildSnapshot());
-    };
-
-    const handleImportJson = async (e) => {
-        const file = e.target.files?.[0];
-        e.target.value = '';
-        if (!file) return;
-        try {
-            const data = await readJsonFile(file);
-            applySnapshot(data);
-            setShowSettings(false);
-        } catch (err) {
-            setError(err.message);
-        }
-    };
-
-    const handleImageUpload = (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onloadend = () => { setPendingImage(reader.result); rpInputRef.current?.focus(); };
-        reader.readAsDataURL(file);
-        e.target.value = '';
-    };
-
-    const processModelReply = async (rawReply) => {
-        const cleanHistoryText = rawReply.replace(/\[SEND_PIC:\s*(.*?)\]/gi, '*[Sent a photo]*').replace(/\[SPLIT\]/gi, '\n\n').replace(/\[DELAY:\s*\d+\s*\]/gi, '');
-        setRoleplayApiHistory(prev => [...prev, { role: 'model', parts: [{ text: cleanHistoryText }] }]);
-
-        const blocks = rawReply.split(/\[SPLIT\]/i).map(b => b.trim()).filter(b => b !== '');
-        for (let i = 0; i < blocks.length; i++) {
-            let blockText = blocks[i];
-            let delayMs = 0;
-            const delayMatch = blockText.match(/\[DELAY:\s*(\d+)\s*\]/i);
-            if (delayMatch) {
-                delayMs = Math.min(10000, parseInt(delayMatch[1], 10) * 1000);
-                blockText = blockText.replace(delayMatch[0], '').trim();
-            } else {
-                delayMs = Math.min(2500, Math.max(800, blockText.length * 15));
-            }
-
-            setIsChatTyping(true);
-            await new Promise(r => setTimeout(r, delayMs));
-            setIsChatTyping(false);
-
-            let picDesc = null;
-            const picMatch = blockText.match(/\[SEND_PIC:\s*(.*?)\]/i);
-            if (picMatch) {
-                picDesc = picMatch[1];
-                blockText = blockText.replace(picMatch[0], '').trim();
-            }
-
-            if (blockText || picDesc) {
-                const newMsgId = Date.now() + i;
-                setRoleplayUiChat(prev => [...prev, { id: newMsgId, role: 'model', text: blockText || (picDesc ? '*[Sending a photo...]*' : '') }]);
-                if (picDesc) {
-                    try {
-                        const styledPicDesc = applyStyleToPrompt(picDesc, visualStyle, STYLE_SECTIONS);
-                        const groundedPicPrompt = personaProfile
-                            ? `[CANONICAL PHYSIQUE — IMAGE GENERATOR MUST MATCH THIS SILHOUETTE]\n${buildPhysicalGroundTruthBlock(personaProfile)}\n\n---\n\n${styledPicDesc}`
-                            : styledPicDesc;
-                        const picUrl = await callImageAPI(groundedPicPrompt);
-                        setRoleplayUiChat(prev => prev.map(msg => msg.id === newMsgId ? { ...msg, image: picUrl, text: blockText || '*[Sent a photo]*' } : msg));
-                    } catch (imgErr) {
-                        setRoleplayUiChat(prev => prev.map(msg => msg.id === newMsgId ? { ...msg, text: blockText + `\n*(Failed to send photo: ${imgErr.message})*` } : msg));
-                    }
-                }
-            }
-        }
-    };
-
-    const handleRpSubmit = async (e) => {
-        e.preventDefault();
-        const userText = roleplayUserInput.trim();
-        if ((!userText && !pendingImage) || !personaProfile) return;
-
-        setRoleplayUserInput('');
-        setIsChatTyping(true);
-        setError(null);
-
-        let inlineData = null;
-        const imageDisplay = pendingImage;
-        setPendingImage(null);
-
-        if (imageDisplay) {
-            const [meta, base64Data] = imageDisplay.split(',');
-            const mimeType = meta.split(':')[1].split(';')[0];
-            inlineData = { mimeType, data: base64Data };
-        }
-
-        setRoleplayUiChat(prev => [...prev, { id: Date.now(), role: 'user', text: userText, image: imageDisplay }]);
-
-        const parts = [];
-        if (userText) parts.push({ text: userText });
-        if (inlineData) parts.push({ inlineData });
-
-        const newUserMsg = { role: 'user', parts };
-        const updatedApiHistory = [...roleplayApiHistory, newUserMsg];
-        setRoleplayApiHistory(updatedApiHistory);
-
-        const payload = {
-            contents: updatedApiHistory,
-            systemInstruction: { parts: [{ text: systemPrompt }] },
-            generationConfig: { temperature: 0.8 }
-        };
-
-        try {
-            const replyText = await callTextAPI(payload);
-            await processModelReply(replyText);
-        } catch (err) {
-            setError(err.message);
-            setRoleplayUiChat(prev => [...prev, { id: Date.now() + 1, role: 'system', text: `Error: ${err.message}` }]);
-            setRoleplayApiHistory(roleplayApiHistory);
-            setIsChatTyping(false);
-        }
-    };
-
-    const clearRpChat = () => {
-        setRoleplayApiHistory([]);
-        setRoleplayUiChat([{ id: Date.now(), role: 'system', text: `Chat cleared. Say hi to ${personaProfile?.core_identity?.first_name}.` }]);
-        setPendingImage(null);
-        setError(null);
-        rpInputRef.current?.focus();
     };
 
     const applyDaddyPreset = () => {
@@ -1164,14 +1090,18 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                         <button onClick={() => { if (visualStyle !== 'photo') handleStyleToggle(); }} disabled={isVisImageLoading || isVisTextLoading || isVisSanitizing} className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${visualStyle === 'photo' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}>Photo</button>
                         <button onClick={() => { if (visualStyle !== '3d') handleStyleToggle(); }} disabled={isVisImageLoading || isVisTextLoading || isVisSanitizing} className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${visualStyle === '3d' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}>3D</button>
                     </div>
-                    <button onClick={() => setShowHistory(!showHistory)} className={`p-2 rounded-full transition-colors flex items-center gap-2 ${showHistory ? 'bg-indigo-600 text-white' : 'hover:bg-slate-800 text-slate-400'}`}>
+                    <button onClick={() => { setShowContacts(!showContacts); setShowHistory(false); }} className={`p-2 rounded-full transition-colors flex items-center gap-2 ${showContacts ? 'bg-indigo-600 text-white' : 'hover:bg-slate-800 text-slate-400'}`} title="Everyone you have rolled">
+                        <Users className="w-5 h-5" />
+                        <span className="text-xs font-semibold hidden sm:block">Contacts{contacts.length ? ` (${contacts.length})` : ''}</span>
+                    </button>
+                    <button onClick={() => { setShowHistory(!showHistory); setShowContacts(false); }} className={`p-2 rounded-full transition-colors flex items-center gap-2 ${showHistory ? 'bg-indigo-600 text-white' : 'hover:bg-slate-800 text-slate-400'}`} title="Earlier portraits of this contact">
                         <History className="w-5 h-5" />
-                        <span className="text-xs font-semibold hidden sm:block">History</span>
+                        <span className="text-xs font-semibold hidden sm:block">Portraits</span>
                     </button>
                 </div>
                 <div className="flex items-center gap-2">
                     {personaProfile && activeMainTab === 'chat' && (
-                        <button onClick={clearRpChat} className="p-2 text-xs font-semibold rounded-md text-slate-400 hover:text-white hover:bg-slate-800 transition-colors hidden sm:block">Clear Chat</button>
+                        <button onClick={clearRpChat} disabled={isReplying} className="p-2 text-xs font-semibold rounded-md text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-40 transition-colors hidden sm:block" title="Wipes the thread and his memory of it; he opens again">Clear Chat</button>
                     )}
                     <button onClick={() => setShowSettings(!showSettings)} className={`p-2 rounded-full transition-colors ${showSettings ? 'bg-slate-800 text-white' : 'text-slate-400 hover:bg-slate-800'}`}>
                         <Settings className="w-5 h-5" />
@@ -1186,8 +1116,8 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                         <button onClick={() => setShowSettings(false)} className="text-slate-400 hover:text-white"><X className="w-4 h-4" /></button>
                     </div>
                     <div className="flex bg-slate-900 rounded-lg p-0.5 mb-4 border border-slate-700">
-                        {['studio', 'fantasy', 'saves'].map(tab => (
-                            <button key={tab} onClick={() => { setSettingsTab(tab); if (tab === 'saves') refreshSaves(); }} className={`flex-1 py-1.5 text-[11px] font-bold uppercase rounded-md ${settingsTab === tab ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}>{tab}</button>
+                        {['studio', 'fantasy', 'export'].map(tab => (
+                            <button key={tab} onClick={() => setSettingsTab(tab)} className={`flex-1 py-1.5 text-[11px] font-bold uppercase rounded-md ${settingsTab === tab ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}>{tab}</button>
                         ))}
                     </div>
 
@@ -1233,6 +1163,9 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                                 <select value={selectedImageModel} onChange={(e) => setSelectedImageModel(e.target.value)} className={fieldClass}>
                                     {availableImageModels.map(m => <option key={m.id} value={m.id}>{m.displayName}</option>)}
                                 </select>
+                                {imageModelIsPredict && (
+                                    <p className="text-[10px] text-amber-300/90 mt-1 leading-relaxed">This model cannot take a reference image: portrait edits re-render from text, and his chat selfies are not pinned to his portrait. Pick a Gemini image model for a consistent face.</p>
+                                )}
                             </div>
                         </div>
                     )}
@@ -1241,6 +1174,15 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                         <div className="space-y-4">
                             <p className="text-[11px] text-slate-400 leading-relaxed">Age lock, opener, heat, and who he’s texting steer the <span className="text-slate-200 font-semibold">next Roll</span> (dossier age, portrait, psychology) as well as Chat.</p>
                             <button type="button" onClick={applyDaddyPreset} className="w-full bg-amber-600/20 border border-amber-500/40 hover:bg-amber-600/30 text-amber-200 font-bold py-2 rounded-lg text-xs">Daddy preset (36–59, dad’s friend, filthy)</button>
+                            <div>
+                                <label className={labelClass}>Type</label>
+                                <select value={seedChoice} onChange={(e) => setSeedChoice(e.target.value)} className={fieldClass}>
+                                    <option value={SEED_ANY}>Any type (random archetype)</option>
+                                    {SEEDS.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
+                                    <option value={SEED_CHAOS}>Chaos (every trait fully random)</option>
+                                </select>
+                                <p className="text-[10px] text-slate-500 mt-1 leading-relaxed">A type biases the dice so his body, job, voice and kinks fit together. Locked dossier rows still win.</p>
+                            </div>
                             <div>
                                 <label className={labelClass}>Age lock</label>
                                 <select value={ageFilter} onChange={(e) => setAgeFilter(e.target.value)} className={fieldClass}>
@@ -1280,27 +1222,23 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                         </div>
                     )}
 
-                    {settingsTab === 'saves' && (
+                    {settingsTab === 'export' && (
                         <div className="space-y-3">
-                            <button type="button" onClick={handleSaveSlot} disabled={!personaProfile} className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-bold py-2 rounded-lg text-xs flex items-center justify-center gap-2"><Save className="w-3.5 h-3.5" /> Save slot</button>
+                            <p className="text-[10px] font-bold text-slate-400 uppercase">Take him elsewhere</p>
                             <div className="flex gap-2">
-                                <button type="button" onClick={handleExportJson} className="flex-1 bg-slate-700 hover:bg-slate-600 text-white font-bold py-2 rounded-lg text-xs flex items-center justify-center gap-1"><FileDown className="w-3.5 h-3.5" /> Export JSON</button>
-                                <button type="button" onClick={() => jsonImportRef.current?.click()} className="flex-1 bg-slate-700 hover:bg-slate-600 text-white font-bold py-2 rounded-lg text-xs flex items-center justify-center gap-1"><Upload className="w-3.5 h-3.5" /> Import JSON</button>
+                                <button type="button" onClick={handleExportCardPng} disabled={!personaProfile || !generatedImage} className="flex-1 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-bold py-2 rounded-lg text-xs flex items-center justify-center gap-1" title="Portrait with the character card embedded (SillyTavern and similar)"><ImageIcon className="w-3.5 h-3.5" /> Card PNG</button>
+                                <button type="button" onClick={handleExportCardJson} disabled={!personaProfile} className="flex-1 bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-white font-bold py-2 rounded-lg text-xs flex items-center justify-center gap-1" title="Character Card V2 JSON"><FileDown className="w-3.5 h-3.5" /> Card JSON</button>
+                                <button type="button" onClick={handleExportPersona} disabled={!personaProfile} className="flex-1 bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-white font-bold py-2 rounded-lg text-xs flex items-center justify-center gap-1" title="Llama-3 chat template text"><FileDown className="w-3.5 h-3.5" /> .txt</button>
+                            </div>
+                            <p className="text-[10px] text-slate-500 leading-relaxed">Cards carry his sheet, voice, example texts and opening line. The chat itself stays here.</p>
+                            <hr className="border-slate-700" />
+                            <p className="text-[10px] font-bold text-slate-400 uppercase">Backup</p>
+                            <div className="flex gap-2">
+                                <button type="button" onClick={handleExportJson} disabled={!personaProfile} className="flex-1 bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-white font-bold py-2 rounded-lg text-xs flex items-center justify-center gap-1"><FileDown className="w-3.5 h-3.5" /> Export backup</button>
+                                <button type="button" onClick={() => jsonImportRef.current?.click()} className="flex-1 bg-slate-700 hover:bg-slate-600 text-white font-bold py-2 rounded-lg text-xs flex items-center justify-center gap-1"><Upload className="w-3.5 h-3.5" /> Import backup</button>
                                 <input type="file" accept="application/json,.json" className="hidden" ref={jsonImportRef} onChange={handleImportJson} />
                             </div>
-                            <p className="text-[10px] text-slate-500">Current session autosaves in this browser. History keeps {HISTORY_CAP} portraits.</p>
-                            {saveSlots.length === 0 ? (
-                                <p className="text-xs text-slate-500 italic">No named slots yet.</p>
-                            ) : saveSlots.map(slot => (
-                                <div key={slot.id} className="flex items-center gap-2 bg-slate-900/60 border border-slate-700 rounded-lg px-3 py-2">
-                                    <div className="flex-1 min-w-0">
-                                        <p className="text-xs font-bold text-slate-200 truncate">{slot.name}</p>
-                                        <p className="text-[10px] text-slate-500">{slot.updatedAt ? new Date(slot.updatedAt).toLocaleString() : ''}</p>
-                                    </div>
-                                    <button type="button" onClick={() => handleLoadSlot(slot)} className="text-[10px] font-bold text-indigo-300 hover:text-white">Load</button>
-                                    <button type="button" onClick={() => handleDeleteSlot(slot.id)} className="text-slate-500 hover:text-red-400"><Trash2 className="w-3.5 h-3.5" /></button>
-                                </div>
-                            ))}
+                            <p className="text-[10px] text-slate-500 leading-relaxed">Every contact autosaves in this browser, with his chat, memory and last {HISTORY_CAP} portraits. A backup holds the open contact; importing one adds it as a new contact.</p>
                         </div>
                     )}
                 </div>
@@ -1314,7 +1252,8 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                                 <Fingerprint className="w-5 h-5 text-indigo-400" /> Target Dossier: {personaProfile.core_identity.first_name}
                             </h2>
                             <div className="flex gap-2">
-                                <button onClick={handleExportPersona} className="bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-2"><FileDown className="w-4 h-4" /> Export (.txt)</button>
+                                <button onClick={() => { if (window.confirm(`Re-roll ${personaProfile.core_identity.first_name} in place? His sheet, portrait and chat are replaced; locked rows are kept.`)) generateNewBase({ inPlace: true }); }} disabled={isBusy} className="bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-white px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-2" title="Replace this contact instead of adding a new one"><Dices className="w-4 h-4" /> Re-roll him</button>
+                                <button onClick={handleExportCardPng} disabled={!generatedImage} className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-2" title={generatedImage ? 'Download his portrait with the character card embedded' : 'Needs a portrait: the card is embedded in his picture'}><FileDown className="w-4 h-4" /> Card</button>
                                 <button onClick={() => setShowDossier(false)} className="bg-slate-700 hover:bg-red-500 text-white p-1.5 rounded-full transition-colors"><X className="w-4 h-4" /></button>
                             </div>
                         </div>
@@ -1329,7 +1268,7 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                                     </div>
                                     <h3 className="text-2xl font-bold text-white mb-2">{personaProfile.core_identity.first_name}</h3>
                                     <p className="text-sm font-medium text-indigo-300 mb-3">{[personaProfile.mbti, personaProfile.enneagram].filter(Boolean).join(' · ') || '—'}</p>
-                                    <p className="text-xs text-slate-400 bg-black/40 inline-block px-3 py-1.5 rounded-full border border-white/5">{personaProfile.core_identity.age_bracket} &bull; {firstBit(personaProfile.background_and_lifestyle?.current_profession)}</p>
+                                    <p className="text-xs text-slate-400 bg-black/40 inline-block px-3 py-1.5 rounded-full border border-white/5">{personaProfile.core_identity.age_bracket} &bull; {firstBit(personaProfile.background_and_lifestyle?.current_profession)}{personaProfile.seed_label ? <> &bull; {personaProfile.seed_label}</> : null}</p>
                                 </div>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     <div className="bg-slate-800/40 rounded-xl p-4 border border-slate-700/50">
@@ -1347,7 +1286,6 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                                         <h4 className="text-[11px] font-bold text-slate-400 uppercase mb-3 flex items-center gap-1.5 border-b border-slate-700/50 pb-2"><User className="w-3.5 h-3.5 text-emerald-400" /> Physicality</h4>
                                         <ul className="text-xs text-slate-300 space-y-2">
                                             <TraitRow label="Height" path="physique_macro.height" value={personaProfile.physique_macro.height} />
-                                            <TraitRow label="Body Type" path="physical_and_aesthetic.body_type" value={personaProfile.physical_and_aesthetic.body_type} />
                                             <TraitRow label="Composition" path="physique_macro.body_composition" value={personaProfile.physique_macro.body_composition} />
                                             <TraitRow label="Muscle" path="physique_macro.muscle_definition" value={personaProfile.physique_macro.muscle_definition} />
                                             <TraitRow label="Style" path="physical_and_aesthetic.style_vibe" value={personaProfile.physical_and_aesthetic.style_vibe} />
@@ -1405,8 +1343,26 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                                             <li className="md:col-span-2"><span className="text-slate-500">The lie they believe:</span> {personaProfile.the_lie_they_believe ?? '—'}</li>
                                             <li><span className="text-slate-500">Primary vice:</span> {personaProfile.primary_vice ?? '—'}</li>
                                             <li><span className="text-slate-500">Primary virtue:</span> {personaProfile.primary_virtue ?? '—'}</li>
-                                            <li className="md:col-span-2 pt-1"><span className="text-slate-500 block mb-1">Short backstory</span> <span className="text-slate-200 leading-relaxed">{personaProfile.short_backstory ?? '—'}</span></li>
+                                            <li className="md:col-span-2 pt-1"><span className="text-slate-500 block mb-1">Short backstory</span> <span className="text-slate-200 leading-relaxed">{personaProfile.short_backstory || '—'}</span></li>
+                                            <li className="md:col-span-2"><span className="text-slate-500">Wants from you:</span> {personaProfile.wants_from_user || '—'}</li>
+                                            <li className="md:col-span-2"><span className="text-slate-500">Hides:</span> {personaProfile.what_he_hides || '—'}</li>
                                         </ul>
+                                        {personaProfile.voice_sheet?.length > 0 && (
+                                            <div className="mt-3 pt-3 border-t border-slate-700/50">
+                                                <p className="text-[10px] font-bold text-violet-400/90 uppercase mb-2">How he types</p>
+                                                <ul className="text-[11px] text-slate-300 space-y-1.5 list-disc list-inside">
+                                                    {personaProfile.voice_sheet.map((r, i) => <li key={i} className="leading-snug">{r}</li>)}
+                                                </ul>
+                                            </div>
+                                        )}
+                                        {personaProfile.example_texts?.length > 0 && (
+                                            <div className="mt-3 pt-3 border-t border-slate-700/50">
+                                                <p className="text-[10px] font-bold text-violet-400/90 uppercase mb-2">Sounds like</p>
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    {personaProfile.example_texts.map((t, i) => <span key={i} className="text-[11px] text-slate-200 bg-slate-900/70 border border-slate-700 rounded-2xl rounded-bl-sm px-2.5 py-1">{t}</span>)}
+                                                </div>
+                                            </div>
+                                        )}
                                         <div className="mt-3 pt-3 border-t border-slate-700/50">
                                             <p className="text-[10px] font-bold text-violet-400/90 uppercase mb-2">Behavioral rules (roleplay)</p>
                                             <ol className="text-[11px] text-slate-300 space-y-1.5 list-decimal list-inside">
@@ -1416,6 +1372,11 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                                             </ol>
                                         </div>
                                     </div>
+                                    <div className="bg-slate-800/40 rounded-xl p-4 border border-slate-700/50 md:col-span-2">
+                                        <h4 className="text-[11px] font-bold text-slate-400 uppercase mb-2 flex items-center gap-1.5 border-b border-slate-700/50 pb-2"><Brain className="w-3.5 h-3.5 text-teal-400" /> What he remembers</h4>
+                                        <p className="text-[10px] text-slate-500 mb-2 leading-relaxed">Older messages are folded into these notes as the thread grows, so he keeps the story without rereading everything. Edit freely: he treats whatever is here as his memory.</p>
+                                        <textarea value={memory} onChange={(e) => setMemory(e.target.value)} placeholder="Nothing yet. Fills in by itself after about 40 messages, or write facts you want him to hold on to." className="w-full bg-slate-900 border border-slate-600 rounded px-3 py-2 text-xs text-slate-200 outline-none min-h-[96px] font-mono leading-relaxed" />
+                                    </div>
                                     <div className="bg-slate-800/40 rounded-xl p-4 border border-slate-700/50">
                                         <h4 className="text-[11px] font-bold text-slate-400 uppercase mb-3 flex items-center gap-1.5 border-b border-slate-700/50 pb-2"><Mic className="w-3.5 h-3.5 text-cyan-400" /> Voice &amp; Habits</h4>
                                         <ul className="text-xs text-slate-300 space-y-2">
@@ -1423,7 +1384,7 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                                             <TraitRow label="Pattern" path="voice_and_speech.speech_patterns" value={personaProfile.voice_and_speech?.speech_patterns} />
                                             <TraitRow label="Accent" path="voice_and_speech.accent_profile" value={personaProfile.voice_and_speech?.accent_profile} />
                                             <TraitRow label="Scent" path="micro_details.scent_profile" value={personaProfile.micro_details?.scent_profile} />
-                                            <TraitRow label="Motor tic" path="kinematics_motor_control.fidgets_tics" value={personaProfile.kinematics_motor_control?.fidgets_tics} />
+                                            <TraitRow label="Nervous tic" path="quirks_and_habits.nervous_tic" value={personaProfile.quirks_and_habits?.nervous_tic} />
                                         </ul>
                                     </div>
                                     <div className="bg-slate-800/40 rounded-xl p-4 border border-slate-700/50 md:col-span-2">
@@ -1443,15 +1404,40 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                 </div>
             )}
 
+            {showContacts && (
+                <div className="absolute inset-y-0 left-0 w-full sm:w-80 bg-slate-900/95 backdrop-blur-xl border-r border-slate-700 z-40 flex flex-col shadow-2xl animate-in slide-in-from-left-4">
+                    <div className="p-4 border-b border-slate-700 flex justify-between items-center">
+                        <h2 className="font-bold text-slate-200">Contacts</h2>
+                        <button onClick={() => setShowContacts(false)} className="p-1 hover:bg-slate-700 rounded-full"><X className="w-5 h-5 text-slate-400" /></button>
+                    </div>
+                    <div className="flex-1 overflow-y-auto p-3 space-y-2">
+                        {contacts.length === 0 ? (
+                            <p className="text-slate-500 text-sm text-center italic mt-10 px-4">No one yet. Roll Character adds a contact; each keeps his own thread.</p>
+                        ) : contacts.map((c) => (
+                            <div key={c.id} onClick={() => openCharacter(c.id)} className={`rounded-lg border cursor-pointer transition-all group flex items-center gap-3 p-2 ${c.id === activeCharacterId ? 'bg-indigo-600/20 border-indigo-500/60' : 'bg-slate-800 border-slate-700 hover:border-indigo-500'} ${isBusy ? 'opacity-50 cursor-not-allowed' : ''}`}>
+                                <div className="w-12 h-12 rounded-full bg-slate-950 flex-shrink-0 overflow-hidden border border-slate-700 flex items-center justify-center">
+                                    {c.thumb ? <img src={c.thumb} alt="" className="w-full h-full object-cover" /> : <User className="w-5 h-5 text-slate-600" />}
+                                </div>
+                                <div className="flex-1 min-w-0">
+                                    <p className="font-bold text-sm text-slate-200 truncate">{c.label || c.name}{c.tag ? <span className="font-normal text-[10px] text-indigo-300 ml-1.5">{c.tag}</span> : null}</p>
+                                    <p className="text-[11px] text-slate-400 truncate">{c.lastMessage || 'No messages yet'}</p>
+                                </div>
+                                <button type="button" onClick={(e) => { e.stopPropagation(); handleDeleteCharacter(c); }} disabled={isBusy} className="p-1.5 text-slate-600 hover:text-red-400 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity" title="Delete contact"><Trash2 className="w-4 h-4" /></button>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            )}
+
             {showHistory && (
                 <div className="absolute inset-y-0 left-0 w-full sm:w-80 bg-slate-900/95 backdrop-blur-xl border-r border-slate-700 z-40 flex flex-col shadow-2xl animate-in slide-in-from-left-4">
                     <div className="p-4 border-b border-slate-700 flex justify-between items-center">
-                        <h2 className="font-bold text-slate-200">History</h2>
+                        <h2 className="font-bold text-slate-200">Portraits{personaProfile ? ` of ${personaProfile.core_identity.first_name}` : ''}</h2>
                         <button onClick={() => setShowHistory(false)} className="p-1 hover:bg-slate-700 rounded-full"><X className="w-5 h-5 text-slate-400" /></button>
                     </div>
                     <div className="flex-1 overflow-y-auto p-4 space-y-3">
                         {generationHistory.length === 0 ? (
-                            <p className="text-slate-500 text-sm text-center italic mt-10">No history yet.</p>
+                            <p className="text-slate-500 text-sm text-center italic mt-10">No earlier portraits yet.</p>
                         ) : (
                             generationHistory.map((item) => (
                                 <div key={item.id} onClick={() => restoreHistoryItem(item)} className="bg-slate-800 rounded-lg overflow-hidden border border-slate-700 hover:border-indigo-500 cursor-pointer transition-all group flex h-24 shadow-sm">
@@ -1527,7 +1513,7 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                                     <MessageCircle className="w-3.5 h-3.5" /> <span className="hidden sm:inline">Chat with {personaProfile?.core_identity?.first_name || 'Target'}</span>
                                 </button>
                             </div>
-                            <button type="button" onClick={generateNewBase} disabled={isGlobalRolling || isVisImageLoading || isVisTextLoading || isChatTyping} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white px-3 sm:px-4 py-2 rounded-full font-bold text-sm shadow-lg shadow-emerald-900/30 transition-all transform hover:scale-105 active:scale-95 shrink-0">
+                            <button type="button" onClick={() => generateNewBase()} disabled={isBusy} title="Adds a new contact" className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white px-3 sm:px-4 py-2 rounded-full font-bold text-sm shadow-lg shadow-emerald-900/30 transition-all transform hover:scale-105 active:scale-95 shrink-0">
                                 {isGlobalRolling ? <Loader2 className="w-4 h-4 animate-spin" /> : <Dices className="w-4 h-4 animate-bounce" />}
                                 <span className="hidden sm:inline">Roll Character</span>
                                 <span className="sm:hidden">Roll</span>
@@ -1538,7 +1524,7 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                             value={characterConcept}
                             onChange={(e) => setCharacterConcept(e.target.value)}
                             placeholder="Optional character concept (e.g., 'grumpy goth librarian')..."
-                            disabled={isGlobalRolling || isVisImageLoading || isVisTextLoading || isChatTyping}
+                            disabled={isBusy}
                             className="w-full bg-slate-800/90 text-white border border-slate-600 rounded-lg px-3 py-2 text-[11px] focus:outline-none focus:border-emerald-500/60 disabled:opacity-50"
                         />
                     </div>
@@ -1617,6 +1603,10 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                                             <p className="text-[10px] text-purple-300 font-medium">{isChatTyping ? 'Typing...' : 'Active now'}</p>
                                         </div>
                                     </div>
+                                    <div className="flex items-center gap-1">
+                                        <button type="button" onClick={editLastMessage} disabled={!canRewind} className="p-2 rounded-md text-slate-400 hover:text-white hover:bg-slate-700/60 disabled:opacity-30 disabled:hover:bg-transparent transition-colors" title="Edit your last message"><Pencil className="w-4 h-4" /></button>
+                                        <button type="button" onClick={regenerateReply} disabled={!canRewind} className="p-2 rounded-md text-slate-400 hover:text-white hover:bg-slate-700/60 disabled:opacity-30 disabled:hover:bg-transparent transition-colors" title="Regenerate his reply"><RotateCcw className="w-4 h-4" /></button>
+                                    </div>
                                 </div>
 
                                 <div className="flex-1 overflow-y-auto p-4 md:p-6 scrollbar-thin scrollbar-thumb-slate-700">
@@ -1670,11 +1660,15 @@ Physically, you feature a ${lc(p.facial_features?.jawline_and_chin) || '—'}, $
                                     )}
                                     <form onSubmit={handleRpSubmit} className="flex gap-2 relative w-full">
                                         <div className="relative flex-1 flex items-center">
-                                            <button type="button" onClick={() => fileInputRef.current?.click()} disabled={!personaProfile || isChatTyping} className="absolute left-2 p-2 text-slate-400 hover:text-purple-400 disabled:opacity-50 transition-colors z-10"><Paperclip className="w-5 h-5" /></button>
+                                            <button type="button" onClick={() => fileInputRef.current?.click()} disabled={!personaProfile || isReplying} className="absolute left-2 p-2 text-slate-400 hover:text-purple-400 disabled:opacity-50 transition-colors z-10"><Paperclip className="w-5 h-5" /></button>
                                             <input type="file" accept="image/*" className="hidden" ref={fileInputRef} onChange={handleImageUpload} />
-                                            <input type="text" ref={rpInputRef} value={roleplayUserInput} onChange={(e) => setRoleplayUserInput(e.target.value)} placeholder={personaProfile ? 'Type a message...' : 'Roll Character to chat'} disabled={!personaProfile || isChatTyping} className="w-full bg-slate-800 text-white border border-slate-700 rounded-full pl-12 pr-4 py-3 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all text-[15px] disabled:opacity-50 shadow-inner" />
+                                            <input type="text" ref={rpInputRef} value={roleplayUserInput} onChange={(e) => setRoleplayUserInput(e.target.value)} placeholder={personaProfile ? 'Type a message...' : 'Roll Character to chat'} disabled={!personaProfile || isReplying} className="w-full bg-slate-800 text-white border border-slate-700 rounded-full pl-12 pr-4 py-3 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all text-[15px] disabled:opacity-50 shadow-inner" />
                                         </div>
-                                        <button type="submit" disabled={!personaProfile || isChatTyping || (!roleplayUserInput.trim() && !pendingImage)} className="bg-purple-600 hover:bg-purple-500 disabled:bg-slate-700 text-white aspect-square rounded-full flex items-center justify-center px-4 shadow-md transition-colors"><Send className="w-5 h-5 ml-0.5" /></button>
+                                        {isReplying ? (
+                                            <button type="button" onClick={stopReply} className="bg-slate-700 hover:bg-red-500/80 text-white aspect-square rounded-full flex items-center justify-center px-4 shadow-md transition-colors" title="Stop"><Square className="w-4 h-4 fill-current" /></button>
+                                        ) : (
+                                            <button type="submit" disabled={!personaProfile || (!roleplayUserInput.trim() && !pendingImage)} className="bg-purple-600 hover:bg-purple-500 disabled:bg-slate-700 text-white aspect-square rounded-full flex items-center justify-center px-4 shadow-md transition-colors" title="Send"><Send className="w-5 h-5 ml-0.5" /></button>
+                                        )}
                                     </form>
                                 </div>
                             </div>

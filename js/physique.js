@@ -71,6 +71,8 @@ function deriveMuscleAndFat(composition, muscle) {
     return { muscleMass, fatDistribution };
 }
 
+const beforeParen = (v) => String(v || '').split('(')[0].trim();
+
 export function reconcilePhysique(profile) {
     if (!profile) return profile;
     const pm = profile.physique_macro || {};
@@ -84,6 +86,11 @@ export function reconcilePhysique(profile) {
         fat_distribution: fatDistribution,
         posture: existing.posture || 'Confident / Chest out'
     };
+    // body_type is a derived summary label, never rolled.
+    const summary = [beforeParen(pm.body_composition), beforeParen(pm.muscle_definition)].filter(Boolean).join(', ');
+    if (summary) {
+        profile.physical_and_aesthetic = { ...(profile.physical_and_aesthetic || {}), body_type: summary };
+    }
     return profile;
 }
 
@@ -100,8 +107,59 @@ export function reconcileAge(profile) {
     return profile;
 }
 
+/**
+ * Fields that used to restate another field. Each entry: removed path -> the path that now holds
+ * the fact (or null when the fact was dropped). Old saves are folded onto the kept field.
+ */
+export const REMOVED_PATHS = {
+    'intimacy_sexual_profile.orientation_sexual': 'core_identity.sexual_orientation',
+    'intimacy_sexual_profile.orientation_romantic': 'core_identity.romantic_orientation',
+    'intimacy_sexual_profile.relationship_style': 'core_identity.relationship_structure',
+    'intimacy_sexual_profile.dynamic_preference': 'intimacy_dynamics.power_dynamic',
+    'psychological_profile.core_love_language': 'intimacy_sexual_profile.love_languages.primary',
+    'micro_details.facial_hair': 'physique_micro.facial_hair_style',
+    'micro_details.eye_shape': 'facial_features.eye_shape_and_gaze',
+    'presentation_fashion.scent_profile': 'micro_details.scent_profile',
+    'presentation_fashion.grooming_level': 'physical_and_aesthetic.grooming_habit',
+    'presentation_fashion.aesthetic_core': 'physical_and_aesthetic.style_vibe',
+    'lore_origins.socioeconomic_trajectory': 'background_and_lifestyle.socioeconomic_background',
+    'kinematics_motor_control.fidgets_tics': 'quirks_and_habits.nervous_tic',
+    'identity_lineage.taxonomy_genetics': null,
+    'identity_lineage.biological_sex_chromosomes': null
+};
+
+function readPath(obj, path) {
+    return path.split('.').reduce((cur, k) => (cur == null ? undefined : cur[k]), obj);
+}
+
+/** Brings a profile saved by an older version onto the current one-field-per-fact schema. */
+export function migrateProfile(profile) {
+    if (!profile || typeof profile !== 'object') return profile;
+    for (const [removed, kept] of Object.entries(REMOVED_PATHS)) {
+        const keys = removed.split('.');
+        const leaf = keys.pop();
+        const parent = readPath(profile, keys.join('.'));
+        if (!parent || typeof parent !== 'object' || !(leaf in parent)) continue;
+        const oldValue = parent[leaf];
+        delete parent[leaf];
+        if (!kept || oldValue == null || oldValue === '') continue;
+        if (readPath(profile, kept) == null) {
+            const keptKeys = kept.split('.');
+            const keptLeaf = keptKeys.pop();
+            let cur = profile;
+            for (const k of keptKeys) {
+                if (typeof cur[k] !== 'object' || cur[k] === null) cur[k] = {};
+                cur = cur[k];
+            }
+            cur[keptLeaf] = oldValue;
+        }
+    }
+    return profile;
+}
+
 export function reconcileProfile(profile) {
     if (!profile) return profile;
+    migrateProfile(profile);
     reconcilePhysique(profile);
     reconcileAge(profile);
     return profile;
@@ -127,7 +185,6 @@ export function buildPhysicalGroundTruthBlock(profile) {
         `Shoulder-to-waist: ${pm?.shoulder_to_waist_ratio ?? '—'} → frame ${mp?.skeletal_frame ?? '—'}`,
         `Posture: ${mp?.posture ?? '—'}`,
         `Hands/feet: ${pm?.hands_and_feet ?? '—'}`,
-        `Body type (aesthetic summary): ${pa?.body_type ?? '—'}`,
         `Style / vibe: ${pa?.style_vibe ?? '—'}; Grooming: ${pa?.grooming_habit ?? '—'}`,
         `Face — jaw/chin: ${ff?.jawline_and_chin ?? '—'}; eyes: ${ff?.eye_shape_and_gaze ?? '—'}; nose: ${ff?.nose_structure ?? '—'}`
     ];
@@ -136,8 +193,8 @@ export function buildPhysicalGroundTruthBlock(profile) {
     }
     if (md) {
         lines.push(`Skin: ${md.skin_complexion ?? '—'}; markings: ${md.skin_markings ?? '—'}`);
-        lines.push(`Hair: ${md.hair_texture ?? '—'} / ${md.hair_color ?? '—'} / ${md.hair_style ?? '—'}; facial hair (detail): ${md.facial_hair ?? '—'}`);
-        lines.push(`Eyes: ${md.eye_shape ?? '—'} / ${md.eye_color ?? '—'}`);
+        lines.push(`Hair: ${md.hair_texture ?? '—'} / ${md.hair_color ?? '—'} / ${md.hair_style ?? '—'}`);
+        lines.push(`Eye color: ${md.eye_color ?? '—'}`);
     }
     return lines.join('\n');
 }
@@ -150,7 +207,6 @@ export const VISUAL_TRAIT_PATHS = new Set([
     'physique_macro.muscle_definition',
     'physique_macro.shoulder_to_waist_ratio',
     'physique_macro.hands_and_feet',
-    'physical_and_aesthetic.body_type',
     'physical_and_aesthetic.style_vibe',
     'physical_and_aesthetic.grooming_habit',
     'facial_features.jawline_and_chin',
@@ -164,13 +220,8 @@ export const VISUAL_TRAIT_PATHS = new Set([
     'micro_details.hair_texture',
     'micro_details.hair_color',
     'micro_details.hair_style',
-    'micro_details.facial_hair',
-    'micro_details.eye_shape',
     'micro_details.eye_color',
-    'macro_physique.height_category',
-    'macro_physique.skeletal_frame',
-    'macro_physique.muscle_mass',
-    'macro_physique.fat_distribution',
     'macro_physique.posture',
-    'identity_lineage.chronological_age_range'
+    'identity_lineage.perceived_age_modifier',
+    'presentation_fashion.modifications'
 ]);

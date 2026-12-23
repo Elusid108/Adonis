@@ -55,17 +55,37 @@ export function extractTextFromGenerateContent(data) {
     throw new Error('Empty response from the text model.');
 }
 
+/** The app offers a "rewrite it safer" retry only for errors whose message is exactly this. */
+export const SAFETY_BLOCK = 'SAFETY_BLOCK';
+
+const SAFETY_FINISH_REASONS = new Set([
+    'SAFETY', 'IMAGE_SAFETY', 'PROHIBITED_CONTENT', 'IMAGE_PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII'
+]);
+
+export function isSafetyErrorMessage(message) {
+    return /safety|blocked|prohibited|responsible ai|sensitive words|violat/i.test(String(message || ''));
+}
+
+/** Returns base64 image data. Throws SAFETY_BLOCK only for a real filter; anything else keeps its own message. */
 export function extractImageFromResponse(data) {
-    if (data?.predictions?.[0]?.bytesBase64Encoded) {
-        return data.predictions[0].bytesBase64Encoded;
+    if (Array.isArray(data?.predictions)) {
+        const first = data.predictions[0];
+        if (first?.bytesBase64Encoded) return first.bytesBase64Encoded;
+        // Imagen returns no predictions (or a raiFilteredReason) when every sample was filtered.
+        if (!first || first.raiFilteredReason) throw new Error(SAFETY_BLOCK);
+        throw new Error('The image model returned no image.');
     }
+    if (data?.promptFeedback?.blockReason) throw new Error(SAFETY_BLOCK);
     const cand = data?.candidates?.[0];
-    if (cand?.finishReason === 'SAFETY') throw new Error('SAFETY_BLOCK');
-    const inline = cand?.content?.parts?.find(p => p.inlineData)?.inlineData?.data;
+    const finish = cand?.finishReason;
+    if (SAFETY_FINISH_REASONS.has(finish)) throw new Error(SAFETY_BLOCK);
+    const parts = cand?.content?.parts || [];
+    const inline = parts.find(p => p.inlineData)?.inlineData?.data;
     if (inline) return inline;
-    const block = data?.promptFeedback?.blockReason;
-    if (block) throw new Error('SAFETY_BLOCK');
-    throw new Error('SAFETY_BLOCK');
+    const said = parts.filter(p => typeof p.text === 'string' && !p.thought).map(p => p.text).join(' ').trim();
+    throw new Error(
+        `The image model returned no image${finish && finish !== 'STOP' ? ` (finishReason: ${finish})` : ''}${said ? `: ${said.slice(0, 200)}` : '.'}`
+    );
 }
 
 export const IMAGEN_PERMISSIVE_PARAMS = {
@@ -74,6 +94,17 @@ export const IMAGEN_PERMISSIVE_PARAMS = {
     safetyFilterLevel: 'block_only_high',
     personGeneration: 'allow_adult'
 };
+
+/**
+ * Imagen-style models are called with :predict and cannot take a reference image.
+ * Decide from the methods the models list reports; fall back to the name when the list is unavailable.
+ */
+export function isPredictImageModel(modelId, methods) {
+    if (Array.isArray(methods) && methods.length) {
+        return methods.includes('predict') && !methods.includes('generateContent');
+    }
+    return /imagen/i.test(String(modelId || ''));
+}
 
 export const GENERATE_CONTENT_TEXT_FALLBACKS = [
     'gemini-2.5-flash',
@@ -96,6 +127,7 @@ export function isStaleDatedPreview(id) {
     return /preview-\d{2}-\d{4}/.test(String(id || ''));
 }
 
+/** Name-based guess, used only when choosing a model automatically. An explicit choice is honoured. */
 export function isLikelyInteractionsOnlyId(id) {
     const n = String(id || '').toLowerCase();
     return isBlockedGenerateContentId(id)
@@ -104,13 +136,17 @@ export function isLikelyInteractionsOnlyId(id) {
         || /^gemini-3(\.|-|$)/.test(n);
 }
 
+/**
+ * `current` is what the user (or a saved preference) selected. If the models list offers it for
+ * generateContent it is kept, whatever its name; callText falls back if Google then rejects it.
+ */
 export function pickGenerateContentTextModel(textOpts, current) {
     const list = Array.isArray(textOpts) ? textOpts : [];
-    const usable = list.filter(m => m && !isBlockedGenerateContentId(m.id) && !isStaleDatedPreview(m.id) && !isLikelyInteractionsOnlyId(m.id));
-    const pool = usable.length ? usable : list;
-    if (current && pool.some(m => m.id === current) && !isStaleDatedPreview(current) && !isLikelyInteractionsOnlyId(current)) {
+    if (current && list.some(m => m.id === current) && !isBlockedGenerateContentId(current) && !isStaleDatedPreview(current)) {
         return current;
     }
+    const usable = list.filter(m => m && !isBlockedGenerateContentId(m.id) && !isStaleDatedPreview(m.id) && !isLikelyInteractionsOnlyId(m.id));
+    const pool = usable.length ? usable : list;
     for (const id of GENERATE_CONTENT_TEXT_FALLBACKS) {
         const hit = pool.find(m => m.id === id);
         if (hit) return hit.id;

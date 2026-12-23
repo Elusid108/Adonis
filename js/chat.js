@@ -4,6 +4,12 @@ export const HISTORY_SEND_MAX = 40;
 export const HISTORY_KEEP_AFTER_FOLD = 30;
 const MAX_DELAY_MS = 10000;
 
+/** Placeholders this app has used for photos, as he might echo them: *[Sent a photo]*, [sending a photo...] */
+const PHOTO_MARKER = /\*?\[\s*(?:sent|sending) a photo[^\]]*\]\*?/gi;
+/** What older turns show in place of a photo. Worded as narration so he does not copy it. */
+const USER_PHOTO_NOTE = '(they sent a photo earlier)';
+const HIS_PHOTO_NOTE = '(you sent a photo here)';
+
 /**
  * Split a raw model reply into bubbles.
  * Each block: { text, picDesc, delayMs, historyText } where historyText is what the model
@@ -27,8 +33,11 @@ export function parseReply(rawReply) {
             picDesc = picMatch[1].trim();
             text = text.replace(/\[SEND_PIC:\s*[\s\S]*?\]/gi, '').trim();
         }
+        // He sometimes copies a photo placeholder as if it were message text. It is never real text.
+        text = text.replace(PHOTO_MARKER, '').replace(/[ \t]{2,}/g, ' ').trim();
         if (!text && !picDesc) continue;
-        const historyText = [text, picDesc ? '*[Sent a photo]*' : ''].filter(Boolean).join(' ');
+        // His history keeps the real tag, so he sees correct usage and what each photo showed.
+        const historyText = [text, picDesc ? `[SEND_PIC: ${picDesc}]` : ''].filter(Boolean).join(' ');
         blocks.push({ text, picDesc, delayMs, historyText });
     }
     return blocks;
@@ -37,7 +46,14 @@ export function parseReply(rawReply) {
 export const OPENING_STUB = '[The conversation starts here. You text first.]';
 
 function stripImages(entry) {
-    const parts = (entry.parts || []).map(p => (p.inlineData ? { text: '[sent a photo]' } : p));
+    const parts = (entry.parts || []).map(p => (p.inlineData ? { text: USER_PHOTO_NOTE } : p));
+    return { ...entry, parts };
+}
+
+/** Threads saved before the tag was kept in history hold a marker he tends to imitate. */
+function cleanHisMarkers(entry) {
+    if (entry.role !== 'model') return entry;
+    const parts = (entry.parts || []).map(p => (typeof p.text === 'string' ? { ...p, text: p.text.replace(PHOTO_MARKER, HIS_PHOTO_NOTE) } : p));
     return { ...entry, parts };
 }
 
@@ -53,7 +69,7 @@ export function buildContents(history, max = HISTORY_SEND_MAX) {
 
     const out = [];
     recent.forEach((entry, i) => {
-        const e = i === lastUser ? { ...entry, parts: [...(entry.parts || [])] } : stripImages(entry);
+        const e = i === lastUser ? { ...entry, parts: [...(entry.parts || [])] } : cleanHisMarkers(stripImages(entry));
         const prev = out[out.length - 1];
         if (prev && prev.role === e.role) prev.parts = [...prev.parts, ...e.parts];
         else out.push({ role: e.role, parts: [...e.parts] });
@@ -72,7 +88,7 @@ export function foldCount(history, max = HISTORY_SEND_MAX, keep = HISTORY_KEEP_A
 
 export function transcriptOf(entries, hisName = 'Him') {
     return (entries || []).map(e => {
-        const text = (e.parts || []).map(p => (p.inlineData ? '[sent a photo]' : p.text || '')).join(' ').trim();
+        const text = (e.parts || []).map(p => (p.inlineData ? '[photo]' : p.text || '')).join(' ').trim();
         return `${e.role === 'user' ? 'Them' : hisName}: ${text}`;
     }).join('\n');
 }

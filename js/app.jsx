@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useRef } from 'https://esm.sh/react@18.2.0';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'https://esm.sh/react@18.2.0';
 import { createRoot } from 'https://esm.sh/react-dom@18.2.0/client';
 import {
     Send, RefreshCw, Settings, AlertCircle, Copy, Check, Sparkles, User, Users,
     Image as ImageIcon, MessageSquare, Download, History, X,
     Maximize2, ShieldAlert, ArrowRight, Dices, Layers, Type, Loader2, Eraser,
     LayoutGrid, Heart, MessageCircle, Flame, Fingerprint, Paperclip, Palette, FileDown,
-    BookOpen, Mic, Lock, Unlock, Upload, Trash2, Square, Pencil, RotateCcw, Brain
+    BookOpen, Mic, Lock, Unlock, Upload, Trash2, Square, Pencil, RotateCcw, Brain, ArrowDown, Printer
 } from 'https://esm.sh/lucide-react@0.303.0';
 
 // This file holds the React UI only. Logic lives in plain modules under js/ so it can be
@@ -16,6 +16,7 @@ import {
     pickGenerateContentTextModel, isPredictImageModel, SAFETY_BLOCK
 } from './js/gemini.js';
 import { callText, callImage } from './js/api.js';
+import { buildTranscriptHtml } from './js/transcript.js';
 import { rollCharacter, rerollPath, getByPath } from './js/roll.js';
 import {
     AGE_PRESETS, HEAT_PRESETS, OPENER_PRESETS, DADDY_PRESET, SEED_ANY, SEED_CHAOS,
@@ -165,7 +166,12 @@ const AdonisEngineApp = ({ appData }) => {
     const [copyFeedback, setCopyFeedback] = useState({});
 
     const visChatEndRef = useRef(null);
-    const rpChatEndRef = useRef(null);
+    const rpScrollRef = useRef(null);
+    const stickToEndRef = useRef(true);
+    const autoScrollRef = useRef(0);
+    const chatViewRef = useRef({ key: '', count: 0 });
+    const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+    const [hasUnseenMessages, setHasUnseenMessages] = useState(false);
     const rpInputRef = useRef(null);
     const fileInputRef = useRef(null);
     const jsonImportRef = useRef(null);
@@ -202,8 +208,8 @@ const AdonisEngineApp = ({ appData }) => {
         apiKey, model: selectedTextModel, payload, signal, onModelUsed: setSelectedTextModel
     });
 
-    const imageCall = (promptText, inputImageBase64, signal) => callImage({
-        apiKey, model: selectedImageModel, methods: imageModelMethods, promptText, inputImageBase64, signal
+    const imageCall = (promptText, inputImageBase64, signal, inputImageMimeType) => callImage({
+        apiKey, model: selectedImageModel, methods: imageModelMethods, promptText, inputImageBase64, inputImageMimeType, signal
     });
 
     /* ---------- Snapshots & roster ---------- */
@@ -417,7 +423,62 @@ const AdonisEngineApp = ({ appData }) => {
     }, [activeMainTab, isReplying, personaProfile]);
 
     useEffect(() => { visChatEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [visChatHistory]);
-    useEffect(() => { rpChatEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [roleplayUiChat, isChatTyping]);
+
+    /* ---------- Chat scroll: open at the newest message, follow only while at the bottom ---------- */
+
+    const scrollChatToEnd = (smooth) => {
+        const el = rpScrollRef.current;
+        if (!el) return;
+        stickToEndRef.current = true;
+        // While our own scroll is on its way down, passing through the middle is not the reader leaving.
+        autoScrollRef.current = Date.now() + 1500;
+        setShowJumpToLatest(false);
+        setHasUnseenMessages(false);
+        // A long way back is a jump, not a slow glide through the whole thread.
+        const far = el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight * 2;
+        el.scrollTo({ top: el.scrollHeight, behavior: smooth && !far ? 'smooth' : 'auto' });
+    };
+
+    const handleChatScroll = () => {
+        const el = rpScrollRef.current;
+        if (!el) return;
+        const nearEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        if (nearEnd) {
+            autoScrollRef.current = 0;
+            stickToEndRef.current = true;
+            setShowJumpToLatest(false);
+            setHasUnseenMessages(false);
+        } else if (Date.now() > autoScrollRef.current) {
+            stickToEndRef.current = false;
+            setShowJumpToLatest(true);
+        }
+    };
+
+    /** Wheel, touch or grabbing the scrollbar: the reader has taken over from any scroll of ours. */
+    const handleChatUserScrollIntent = () => { autoScrollRef.current = 0; };
+
+    /** A photo that finishes loading makes the thread taller; stay pinned if we were. */
+    const handleChatImageLoad = () => {
+        const el = rpScrollRef.current;
+        if (el && stickToEndRef.current) el.scrollTop = el.scrollHeight;
+    };
+
+    useLayoutEffect(() => {
+        const el = rpScrollRef.current;
+        if (!el) { chatViewRef.current = { key: '', count: 0 }; return; }
+        const key = `${activeCharacterId || ''}|${activeMainTab}`;
+        const count = roleplayUiChat.length;
+        const prev = chatViewRef.current;
+        chatViewRef.current = { key, count };
+
+        // Opening a thread (reload, another contact, back to the chat tab): jump, do not animate.
+        if (prev.key !== key || prev.count === 0) { scrollChatToEnd(false); return; }
+
+        const grew = count > prev.count;
+        const mine = grew && roleplayUiChat[count - 1]?.role === 'user';
+        if (stickToEndRef.current || mine) scrollChatToEnd(true);
+        else if (grew) setHasUnseenMessages(true);
+    }, [roleplayUiChat, isChatTyping, activeCharacterId, activeMainTab]);
 
     const updateApiKey = (val) => {
         setApiKey(val);
@@ -486,6 +547,37 @@ const AdonisEngineApp = ({ appData }) => {
     const handleExportPersona = () => {
         if (!personaProfile) return;
         downloadBlob(`AES_Persona_${exportName()}.txt`, new Blob([buildPersonaExportText(personaProfile)], { type: 'text/plain' }));
+    };
+
+    const chatHasMessages = roleplayUiChat.some(m => m.role !== 'system' && (m.text || m.image));
+
+    /** Opens the print dialog on a clean copy of the chat; "Save as PDF" there makes the file. */
+    const handleExportChatPdf = () => {
+        if (!chatHasMessages) return;
+        const html = buildTranscriptHtml({
+            name: personaProfile?.core_identity?.first_name,
+            portrait: generatedImage,
+            messages: roleplayUiChat,
+            exportedAt: new Date()
+        });
+        document.getElementById('chat-print-frame')?.remove();
+        const frame = document.createElement('iframe');
+        frame.id = 'chat-print-frame';
+        frame.setAttribute('aria-hidden', 'true');
+        frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+        frame.onload = async () => {
+            const win = frame.contentWindow;
+            const doc = frame.contentDocument;
+            if (!win || !doc) { setError('Could not open the print view.'); return; }
+            try {
+                await Promise.all(Array.from(doc.images).map(img => (img.decode ? img.decode().catch(() => {}) : null)));
+            } catch (_) { /* print anyway */ }
+            win.addEventListener('afterprint', () => frame.remove());
+            win.focus();
+            win.print();
+        };
+        frame.srcdoc = html;
+        document.body.appendChild(frame);
     };
 
     const handleExportCardJson = () => {
@@ -748,7 +840,7 @@ const AdonisEngineApp = ({ appData }) => {
      * Plays a raw model reply as timed bubbles (and selfies). Returns the history entry for what
      * was actually delivered, or null if it was stopped before the first bubble.
      */
-    const playReply = async (rawReply, { profile, portrait, signal }) => {
+    const playReply = async (rawReply, { profile, portrait, appearance, signal }) => {
         const delivered = [];
         for (const block of parseReply(rawReply)) {
             if (signal?.aborted) break;
@@ -765,14 +857,21 @@ const AdonisEngineApp = ({ appData }) => {
                 const patch = (fields) => setRoleplayUiChat(prev => prev.map(msg => (msg.id === id ? { ...msg, ...fields } : msg)));
                 try {
                     // A generateContent image model takes his portrait as a reference, so the selfie is the same man.
-                    const reference = portrait && !imageModelIsPredict ? portrait.split(',')[1] : null;
+                    const useReference = !!portrait && !imageModelIsPredict;
+                    const [refMeta, refData] = useReference ? portrait.split(',') : [];
                     const prompt = buildSelfiePrompt({
                         profile,
-                        picDesc: applyStyleToPrompt(block.picDesc, visualStyle, STYLE_SECTIONS),
-                        hasReference: !!reference
+                        picDesc: block.picDesc,
+                        // The prompt that produced his portrait: his looks and the rendering style.
+                        appearance: appearance ? applyStyleToPrompt(appearance, visualStyle, STYLE_SECTIONS) : '',
+                        hasReference: useReference
                     });
-                    const picUrl = await imageCall(prompt, reference, signal);
-                    patch({ image: picUrl, text: block.text || '' });
+                    const picUrl = await imageCall(prompt, useReference ? refData : null, signal, refMeta?.match(/^data:([^;]+)/)?.[1]);
+                    patch({
+                        image: picUrl,
+                        text: block.text || '',
+                        imageInfo: `Drawn by ${selectedImageModel} ${useReference ? 'using his portrait as reference' : 'from text only (no portrait reference)'}`
+                    });
                 } catch (imgErr) {
                     const why = imgErr.name === 'AbortError' ? 'cancelled'
                         : imgErr.message === SAFETY_BLOCK ? 'blocked by the image safety filter' : imgErr.message;
@@ -813,7 +912,7 @@ const AdonisEngineApp = ({ appData }) => {
                 systemInstruction: { parts: [{ text: systemPrompt }] },
                 generationConfig: { temperature: 0.8 }
             }, controller.signal);
-            const entry = await playReply(replyText, { profile: personaProfile, portrait: generatedImage, signal: controller.signal });
+            const entry = await playReply(replyText, { profile: personaProfile, portrait: generatedImage, appearance: currentPrompt, signal: controller.signal });
             const next = entry ? [...history, entry] : history;
             setRoleplayApiHistory(next);
             if (controller.signal.aborted) addChatNote('Stopped.');
@@ -833,13 +932,13 @@ const AdonisEngineApp = ({ appData }) => {
     };
 
     /** He texts first: plays the opening line written for him at roll time. */
-    const playOpening = async (profile, portrait) => {
+    const playOpening = async (profile, portrait, appearance) => {
         if (!profile?.first_message) return;
         const controller = new AbortController();
         abortRef.current = controller;
         setIsReplying(true);
         try {
-            const entry = await playReply(profile.first_message, { profile, portrait, signal: controller.signal });
+            const entry = await playReply(profile.first_message, { profile, portrait, appearance, signal: controller.signal });
             if (entry) setRoleplayApiHistory([entry]);
         } finally {
             setIsChatTyping(false);
@@ -918,7 +1017,7 @@ const AdonisEngineApp = ({ appData }) => {
         setRoleplayUiChat([{ id: nextMsgId(), role: 'system', text: `Chat cleared. ${personaProfile.first_message ? '' : `Say hi to ${personaProfile.core_identity?.first_name}.`}`.trim() }]);
         setPendingImage(null);
         setError(null);
-        playOpening(personaProfile, generatedImage);
+        playOpening(personaProfile, generatedImage, currentPrompt);
     };
 
     /* ---------- Rolling ---------- */
@@ -996,7 +1095,7 @@ const AdonisEngineApp = ({ appData }) => {
 
             setIsVisTextLoading(false);
             // His opening text plays while the portrait renders.
-            const opening = playOpening(merged, null);
+            const opening = playOpening(merged, null, newPromptText);
             await executeGeneration(newPromptText, [{ role: 'system', text: contextMsg, type: 'text' }], {
                 profileForImage: merged, forceTextOnly: true, freshCharacter: true
             });
@@ -1231,6 +1330,10 @@ const AdonisEngineApp = ({ appData }) => {
                                 <button type="button" onClick={handleExportPersona} disabled={!personaProfile} className="flex-1 bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-white font-bold py-2 rounded-lg text-xs flex items-center justify-center gap-1" title="Llama-3 chat template text"><FileDown className="w-3.5 h-3.5" /> .txt</button>
                             </div>
                             <p className="text-[10px] text-slate-500 leading-relaxed">Cards carry his sheet, voice, example texts and opening line. The chat itself stays here.</p>
+                            <hr className="border-slate-700" />
+                            <p className="text-[10px] font-bold text-slate-400 uppercase">Conversation</p>
+                            <button type="button" onClick={handleExportChatPdf} disabled={!chatHasMessages} className="w-full bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-white font-bold py-2 rounded-lg text-xs flex items-center justify-center gap-1"><Printer className="w-3.5 h-3.5" /> Chat as PDF</button>
+                            <p className="text-[10px] text-slate-500 leading-relaxed">Opens the print dialog with the whole chat and every photo. Choose "Save as PDF" as the printer.</p>
                             <hr className="border-slate-700" />
                             <p className="text-[10px] font-bold text-slate-400 uppercase">Backup</p>
                             <div className="flex gap-2">
@@ -1604,12 +1707,14 @@ const AdonisEngineApp = ({ appData }) => {
                                         </div>
                                     </div>
                                     <div className="flex items-center gap-1">
+                                        <button type="button" onClick={handleExportChatPdf} disabled={!chatHasMessages} className="p-2 rounded-md text-slate-400 hover:text-white hover:bg-slate-700/60 disabled:opacity-30 disabled:hover:bg-transparent transition-colors" title="Print this chat or save it as a PDF, photos included"><Printer className="w-4 h-4" /></button>
                                         <button type="button" onClick={editLastMessage} disabled={!canRewind} className="p-2 rounded-md text-slate-400 hover:text-white hover:bg-slate-700/60 disabled:opacity-30 disabled:hover:bg-transparent transition-colors" title="Edit your last message"><Pencil className="w-4 h-4" /></button>
                                         <button type="button" onClick={regenerateReply} disabled={!canRewind} className="p-2 rounded-md text-slate-400 hover:text-white hover:bg-slate-700/60 disabled:opacity-30 disabled:hover:bg-transparent transition-colors" title="Regenerate his reply"><RotateCcw className="w-4 h-4" /></button>
                                     </div>
                                 </div>
 
-                                <div className="flex-1 overflow-y-auto p-4 md:p-6 scrollbar-thin scrollbar-thumb-slate-700">
+                                <div className="flex-1 min-h-0 relative">
+                                <div ref={rpScrollRef} onScroll={handleChatScroll} onWheel={handleChatUserScrollIntent} onTouchStart={handleChatUserScrollIntent} onPointerDown={handleChatUserScrollIntent} className="absolute inset-0 overflow-y-auto p-4 md:p-6 scrollbar-thin scrollbar-thumb-slate-700">
                                     <div className="space-y-4">
                                         {error && activeMainTab === 'chat' && (
                                             <div className="flex justify-center mb-4">
@@ -1629,7 +1734,7 @@ const AdonisEngineApp = ({ appData }) => {
                                                         </div>
                                                     )}
                                                     <div className={`max-w-[80%] md:max-w-[70%] text-[15px] leading-relaxed shadow-sm flex flex-col overflow-hidden ${isUser ? 'bg-purple-600 text-white rounded-2xl rounded-br-sm' : 'bg-slate-800 text-slate-200 rounded-2xl rounded-bl-sm border border-slate-700'}`}>
-                                                        {msg.image && <img src={msg.image} alt="Attached" className={`w-full h-auto object-cover max-h-64 cursor-zoom-in hover:opacity-90 transition-opacity ${msg.text ? 'border-b border-black/20' : ''}`} onClick={() => setFullScreenImageUrl(msg.image)} />}
+                                                        {msg.image && <img src={msg.image} alt="Attached" title={msg.imageInfo || undefined} onLoad={handleChatImageLoad} className={`w-full h-auto object-cover max-h-64 cursor-zoom-in hover:opacity-90 transition-opacity ${msg.text ? 'border-b border-black/20' : ''}`} onClick={() => setFullScreenImageUrl(msg.image)} />}
                                                         {msg.text && <div className="px-4 py-2.5 whitespace-pre-wrap">{msg.text}</div>}
                                                     </div>
                                                 </div>
@@ -1647,8 +1752,14 @@ const AdonisEngineApp = ({ appData }) => {
                                                 </div>
                                             </div>
                                         )}
-                                        <div ref={rpChatEndRef} />
                                     </div>
+                                </div>
+                                {showJumpToLatest && (
+                                    <button type="button" onClick={() => scrollChatToEnd(true)} className="absolute bottom-3 right-5 w-10 h-10 rounded-full bg-slate-800 border border-slate-600 text-slate-200 shadow-lg hover:bg-purple-600 hover:border-purple-500 hover:text-white transition-colors flex items-center justify-center" title="Jump to latest messages" aria-label="Jump to latest messages">
+                                        <ArrowDown className="w-5 h-5" />
+                                        {hasUnseenMessages && <span className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-purple-500 border-2 border-slate-900" />}
+                                    </button>
+                                )}
                                 </div>
 
                                 <div className="p-4 bg-slate-900 border-t border-slate-800 flex-none flex flex-col gap-2">

@@ -19,6 +19,8 @@ Data from v2 is migrated on first load: the autosaved session, every distinct ma
 ## Chat controls
 
 - **Stop** (replaces Send while he is replying) cancels the request or the bubbles still to come.
+- **Opens at the newest message.** Scroll up and a round arrow appears to jump back down; a dot on it means new messages arrived.
+- **Chat as PDF** (printer icon in the chat header, or Settings → Export) opens the print dialog with the whole conversation and every photo; choose "Save as PDF".
 - **Regenerate** (↺ in the chat header) throws away his answer to your last message and asks again. It is also how you retry after an error.
 - **Edit** (pencil) takes your last message back into the input box.
 - **Memory** — only the last 40 turns are sent each time, and only your newest photo. Past that, the oldest turns are folded into short notes that stay in his prompt. The notes are editable in the dossier under *What he remembers*.

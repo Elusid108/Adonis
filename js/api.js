@@ -41,7 +41,7 @@ export async function callText({ apiKey, model, payload, signal, onModelUsed, fe
  * Image generation. Returns a data URL. `inputImageBase64` is a reference image; it is ignored for
  * :predict (Imagen) models, which cannot take one.
  */
-export async function callImage({ apiKey, model, methods, promptText, inputImageBase64, signal, fetchImpl = fetch }) {
+export async function callImage({ apiKey, model, methods, promptText, inputImageBase64, inputImageMimeType, signal, fetchImpl = fetch }) {
     if (!apiKey) throw new Error('API Key Required. Check Settings.');
     let url;
     let payload;
@@ -50,8 +50,10 @@ export async function callImage({ apiKey, model, methods, promptText, inputImage
         payload = { instances: [{ prompt: promptText }], parameters: { ...IMAGEN_PERMISSIVE_PARAMS } };
     } else {
         url = generateContentUrl(model);
-        const parts = [{ text: promptText }];
-        if (inputImageBase64) parts.push({ inlineData: { mimeType: 'image/png', data: inputImageBase64 } });
+        // The reference goes first so the text reads as instructions about it.
+        const parts = [];
+        if (inputImageBase64) parts.push({ inlineData: { mimeType: inputImageMimeType || 'image/png', data: inputImageBase64 } });
+        parts.push({ text: promptText });
         payload = withSafety({
             contents: [{ parts }],
             generationConfig: { responseModalities: ['IMAGE'] }

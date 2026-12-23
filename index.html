@@ -26,6 +26,18 @@
 </head>
 <body>
     <div id="root"></div>
+    <script>
+        // Local use only: tools/serve.py (started by launch.bat) stops itself when
+        // no tab holds this connection open. Does nothing on a hosted copy.
+        (function () {
+            if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname) || !window.EventSource) return;
+            var alive = new EventSource('/__alive');
+            var opened = false;
+            alive.onopen = function () { opened = true; };
+            // A plain static server has no /__alive: give up quietly instead of retrying.
+            alive.onerror = function () { if (!opened) alive.close(); };
+        })();
+    </script>
     <script type="text/babel" data-type="module" src="js/app.jsx"></script>
 </body>
 </html>

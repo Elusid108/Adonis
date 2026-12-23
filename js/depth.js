@@ -88,7 +88,7 @@ export function buildDepthPayload(profile, conceptFilter, fantasyBlock) {
         `Socioeconomic background: ${bl.socioeconomic_background ?? '—'}`,
         `Hobbies: ${bl.passions_hobbies ?? '—'}`,
         conceptFilter
-            ? `User concept / filter (weave into voice and history; AGE LOCK and opener beat the concept if they conflict): "${conceptFilter}"`
+            ? `USER REQUEST (the user asked for this man; build his job, history and voice around it, and where a rolled trait contradicts it the request wins; only the AGE LOCK and opener beat it): "${conceptFilter}"`
             : 'No user concept — invent a coherent inner life from physique, opener, and heat.',
         '',
         '--- ROLLED WOUNDS (canon seeds — do not contradict) ---',

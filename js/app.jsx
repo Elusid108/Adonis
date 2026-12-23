@@ -17,6 +17,7 @@ import {
 } from './js/gemini.js';
 import { callText, callImage } from './js/api.js';
 import { buildTranscriptHtml } from './js/transcript.js';
+import { buildConceptPayload, parseConceptPlan, conceptRecord } from './js/concept.js';
 import { rollCharacter, rerollPath, getByPath } from './js/roll.js';
 import {
     AGE_PRESETS, HEAT_PRESETS, OPENER_PRESETS, DADDY_PRESET, SEED_ANY, SEED_CHAOS,
@@ -1046,21 +1047,44 @@ const AdonisEngineApp = ({ appData }) => {
         setIsVisTextLoading(true);
         setRoleplayUiChat([{ id: nextMsgId(), role: 'system', text: 'Synthesizing psychological profile and portrait...' }]);
 
+        const conceptTrimmed = characterConcept.trim();
+
+        // The dice cannot read the concept box, so a model call first turns it into a plan:
+        // which type to roll, which traits to pin, and what the portrait must show.
+        let plan = null;
+        if (conceptTrimmed) {
+            setVisChatHistory([{ role: 'system', text: 'Reading your concept...', type: 'text' }]);
+            try {
+                const planText = await textCall(buildConceptPayload({
+                    concept: conceptTrimmed, archetypes: MERGED_ARCHETYPES, seeds: SEEDS, ageFilter
+                }));
+                plan = parseConceptPlan(planText, { archetypes: MERGED_ARCHETYPES, seeds: SEEDS, ageFilter });
+            } catch (err) {
+                console.warn('Concept plan failed; rolling without pinned traits.', err);
+            }
+            setVisChatHistory([{ role: 'system', text: 'Rolling character & synthesizing visuals...', type: 'text' }]);
+        }
+
         const profile = rollCharacter(MERGED_ARCHETYPES, {
             locks: lockedPaths,
             previousProfile: previous,
             ageFilter,
             seeds: SEEDS,
-            seedChoice,
-            conflicts: CONFLICTS
+            // A type picked in Settings stays; otherwise the concept chooses one.
+            seedChoice: seedChoice === SEED_ANY && plan?.seedId ? plan.seedId : seedChoice,
+            conflicts: CONFLICTS,
+            fixed: plan?.fixed
         });
-        const conceptTrimmed = characterConcept.trim();
+        const concept = conceptRecord(conceptTrimmed, plan);
+        if (concept) profile.concept = concept;
+
+        const pinnedCount = plan ? Object.keys(plan.fixed).length : 0;
         const contextMsg = conceptTrimmed
-            ? `Rolled with guidance: "${conceptTrimmed}"`
+            ? `Rolled with guidance: "${conceptTrimmed}"${plan ? ` (${profile.seed_label}; ${pinnedCount} trait${pinnedCount === 1 ? '' : 's'} pinned${concept.must_show.length ? `; must show: ${concept.must_show.join(', ')}` : ''})` : ' (could not read the concept into traits; it was passed to the writer as text only)'}`
             : `Base identity rolled: ${profile.core_identity.first_name} (${profile.seed_label})`;
 
         const visualPayload = {
-            contents: [{ parts: [{ text: buildRollSeedInstruction({ profile, concept: conceptTrimmed, fantasyBlock: fantasyCanonFor(profile) }) }] }],
+            contents: [{ parts: [{ text: buildRollSeedInstruction({ profile, concept: concept || conceptTrimmed, fantasyBlock: fantasyCanonFor(profile) }) }] }],
             systemInstruction: { parts: [{ text: DEFAULT_SYSTEM_PROMPT }] }
         };
 

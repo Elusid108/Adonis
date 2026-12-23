@@ -10,6 +10,10 @@ Legal adults only. Do not commit API keys.
 2. **Visualizer** — generate / iterate a photo or 3D portrait. Detail Editor is for post-roll tweaks, not the initial roll.
 3. **Chat** — in-character SMS roleplay. He texts first. Selfies he sends use his portrait as a reference so the face stays the same (Gemini image models only; Imagen cannot take a reference).
 
+### The concept box
+
+Whatever you type next to **Roll Character** is read before the dice are thrown. It picks the closest Type, pins the traits you named (age, build, hair, body hair, style, job), and keeps a list of things the portrait must show ("ball cap", "board shorts"). Your request then outranks the rolled sheet for the portrait writer and the image model. Only the **Age lock** beats it: with an age lock set, a concept that implies another age is reinterpreted inside the locked band. The visualizer log shows what was pinned.
+
 ## Contacts
 
 Everyone you roll is kept under **Contacts**, each with his own thread, memory and last 12 portraits (**Portraits**). Everything autosaves in this browser (IndexedDB). Opening the dossier (Settings → View Persona) lets you lock or reroll single traits, **Re-roll him** in place, and read or edit what he remembers.

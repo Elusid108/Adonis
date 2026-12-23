@@ -154,7 +154,7 @@ function resolveConflicts(profile, archetypes, conflicts, lockSet, picker) {
 
 export function rollCharacter(archetypes, {
     locks = [], previousProfile = null, ageFilter = 'any',
-    seeds = [], seedChoice = 'any', conflicts = [], random = Math.random
+    seeds = [], seedChoice = 'any', conflicts = [], fixed = null, random = Math.random
 } = {}) {
     const lockSet = new Set(locks);
     const seed = chooseSeed(seeds, seedChoice, archetypes, ageFilter, random);
@@ -171,6 +171,14 @@ export function rollCharacter(archetypes, {
             }
             if (DERIVED_PATHS.has(path)) continue;
             if (Array.isArray(obj[key])) {
+                // Values pinned by the concept box: the newest thing the user asked for, so they
+                // beat locks and seeds. The age lock still wins over a pinned age.
+                const pinned = fixed ? fixed[path] : undefined;
+                if (pinned !== undefined && pinned !== null && pinned !== '' && shouldKeepLock(path, pinned, ageFilter)) {
+                    result[key] = pinned;
+                    keptLocks.add(path);
+                    continue;
+                }
                 if (lockSet.has(path) && previousProfile) {
                     const locked = getByPath(previousProfile, path);
                     if (shouldKeepLock(path, locked, ageFilter)) {

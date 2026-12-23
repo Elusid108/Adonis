@@ -122,11 +122,35 @@ export function groundedImagePrompt(profile, promptText) {
     return `[CANONICAL PHYSIQUE — IMAGE GENERATOR MUST MATCH THIS SILHOUETTE]\n${buildPhysicalGroundTruthBlock(profile)}\n\n---\n\n${promptText}`;
 }
 
-/** Prompt for a selfie he sends in chat. With a reference portrait the face is pinned to it. */
-export function buildSelfiePrompt({ profile, picDesc, hasReference }) {
-    const grounded = groundedImagePrompt(profile, picDesc);
-    if (!hasReference) return grounded;
-    return `The attached image is a reference portrait of one specific man. Generate a NEW photo of that SAME man: identical face, hair, skin, facial hair, build and body hair. Do not copy the reference's pose, clothing or background; use the scene below.\n\n${grounded}`;
+/**
+ * Prompt for a photo he sends in chat.
+ * `picDesc` is the scene he described; `appearance` is the prompt that produced his portrait.
+ * The scene text must never decide what he looks like: the reference image does (when the image
+ * model takes one), backed by the portrait description.
+ */
+export function buildSelfiePrompt({ profile, picDesc, appearance, hasReference }) {
+    const lines = [];
+    if (hasReference) {
+        lines.push(
+            'The attached image is the reference portrait of one specific man. Create a NEW photo of that SAME man.',
+            'Keep exactly: his face, hair colour and hairstyle, facial hair, skin, tattoos and scars, build, body hair, and the same rendering style as the reference.',
+            'Change only: pose, clothing, setting, expression and lighting, as described under [THIS PHOTO].',
+            'If any text below disagrees with the reference image about how he looks, the reference image wins.'
+        );
+    } else {
+        lines.push('Create a photo of the one specific man described under [WHO HE IS]. His looks must match that description exactly.');
+    }
+    lines.push('Output one single photo in one frame, showing him once. No collage, no split or side-by-side panels, no borders, no text or captions.');
+
+    const who = [];
+    if (profile) who.push(buildPhysicalGroundTruthBlock(profile));
+    if (appearance && appearance.trim()) {
+        who.push(`Description used for his portrait. Use it for how he looks and for the rendering style only; ignore its pose, clothing and setting:\n${appearance.trim()}`);
+    }
+    if (who.length) lines.push('', '[WHO HE IS]', who.join('\n\n'));
+
+    lines.push('', '[THIS PHOTO]', (picDesc || '').trim() || 'A casual selfie.');
+    return lines.join('\n');
 }
 
 export function buildSanitizePayload(promptText) {

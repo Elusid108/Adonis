@@ -36,9 +36,18 @@ test('parseReply splits bubbles and reads delay and photo tags', () => {
     assert.equal(blocks[1].text, 'Did Dave give you my number?');
     assert.equal(blocks[2].text, 'look');
     assert.equal(blocks[2].picDesc, 'a man, grey tank top');
-    assert.equal(blocks[2].historyText, 'look *[Sent a photo]*');
+    assert.equal(blocks[2].historyText, 'look [SEND_PIC: a man, grey tank top]', 'history keeps the real tag');
     assert.equal(parseReply('[DELAY: 999]late')[0].delayMs, 10000, 'delay is capped');
     assert.deepEqual(parseReply(''), []);
+});
+
+test('parseReply drops photo placeholders he copies as text', () => {
+    assert.deepEqual(parseReply('*[Sent a photo]*'), [], 'a bare placeholder is not a message');
+    assert.deepEqual(parseReply('[sending a photo...]'), []);
+    const [withPic] = parseReply('*[Sent a photo]* [SEND_PIC: on the couch, hoodie]');
+    assert.equal(withPic.text, '');
+    assert.equal(withPic.picDesc, 'on the couch, hoodie');
+    assert.equal(parseReply('here you go *[Sent a Photo]* lol')[0].text, 'here you go lol');
 });
 
 test('buildContents caps the window, starts on a user turn and keeps one image', () => {
@@ -55,7 +64,10 @@ test('buildContents caps the window, starts on a user turn and keeps one image',
 
     const withImage = buildContents([user('old', true), model('ok'), user('new', true)]);
     assert.equal(withImage.flatMap(c => c.parts).filter(p => p.inlineData).length, 1);
-    assert.deepEqual(withImage[0].parts, [{ text: 'old' }, { text: '[sent a photo]' }]);
+    assert.deepEqual(withImage[0].parts, [{ text: 'old' }, { text: '(they sent a photo earlier)' }]);
+
+    const legacy = buildContents([user('pic?'), model('sure *[Sent a photo]*'), user('nice')]);
+    assert.equal(legacy[1].parts[0].text, 'sure (you sent a photo here)', 'old marker is not shown back to him');
 
     const opening = buildContents([model('hey'), user('hi')]);
     assert.equal(opening[0].parts[0].text, OPENING_STUB);
@@ -70,7 +82,7 @@ test('buildContents caps the window, starts on a user turn and keeps one image',
 test('foldCount folds down to the keep size only past the send limit', () => {
     assert.equal(foldCount(new Array(HISTORY_SEND_MAX)), 0);
     assert.equal(foldCount(new Array(HISTORY_SEND_MAX + 1)), HISTORY_SEND_MAX + 1 - HISTORY_KEEP_AFTER_FOLD);
-    assert.equal(transcriptOf([user('hi', true), model('yo')], 'Max'), 'Them: hi [sent a photo]\nMax: yo');
+    assert.equal(transcriptOf([user('hi', true), model('yo')], 'Max'), 'Them: hi [photo]\nMax: yo');
     assert.equal(lastMessagePreview([{ role: 'model', text: 'hey' }, { role: 'user', text: 'hi  there' }, { role: 'system', text: 'x' }]), 'You: hi there');
 });
 
@@ -122,8 +134,23 @@ test('character card is V2-shaped and free of app-only tags', () => {
     assert.ok(card.data.mes_example.includes('<START>\n{{char}}: you up'));
     assert.ok(!/\[SPLIT\]|undefined/.test(JSON.stringify(card)));
     assert.ok(buildPersonaExportText(profile).includes('lowercase only'));
-    assert.ok(buildSelfiePrompt({ profile, picDesc: 'at the gym', hasReference: true }).startsWith('The attached image is a reference portrait'));
-    assert.ok(!buildSelfiePrompt({ profile, picDesc: 'at the gym', hasReference: false }).includes('reference portrait'));
+});
+
+test('selfie prompt pins his looks to the portrait, not to the scene text', () => {
+    const profile = rollCharacter(descriptors.archetypes, { seeds, conflicts });
+    const appearance = '[Subject] blond braided mohawk, handlebar moustache, full chest tattoos';
+    const withRef = buildSelfiePrompt({ profile, picDesc: 'leaning on a truck, denim jacket', appearance, hasReference: true });
+    assert.ok(withRef.startsWith('The attached image is the reference portrait'));
+    assert.ok(withRef.includes('the reference image wins'));
+    assert.ok(withRef.includes('blond braided mohawk'), 'carries the portrait description');
+    assert.ok(/No collage/.test(withRef) && /one single photo/i.test(withRef));
+    assert.ok(withRef.lastIndexOf('[WHO HE IS]') < withRef.lastIndexOf('[THIS PHOTO]'));
+    assert.ok(withRef.trimEnd().endsWith('leaning on a truck, denim jacket'));
+
+    const textOnly = buildSelfiePrompt({ profile, picDesc: 'at the gym', appearance, hasReference: false });
+    assert.ok(!/reference/i.test(textOnly.split('[WHO HE IS]')[0]), 'no reference wording without a reference');
+    assert.ok(textOnly.includes('blond braided mohawk') && /No collage/.test(textOnly));
+    assert.ok(buildSelfiePrompt({ picDesc: '', hasReference: false }).includes('A casual selfie.'));
 });
 
 test('PNG text chunk round-trips', () => {
@@ -166,7 +193,12 @@ test('image and text calls: routing and honest errors', async () => {
 
     const url = await callImage({ apiKey: 'k', model: 'gemini-2.5-flash-image', promptText: 'p', inputImageBase64: 'REF', fetchImpl: fake(200, { candidates: [{ content: { parts: [{ inlineData: { data: 'Z' } }] } }] }) });
     assert.equal(url, 'data:image/png;base64,Z');
-    assert.equal(calls[1].body.contents[0].parts[1].inlineData.data, 'REF');
+    assert.equal(calls[1].body.contents[0].parts[0].inlineData.data, 'REF', 'reference comes before the text');
+    assert.equal(calls[1].body.contents[0].parts[0].inlineData.mimeType, 'image/png');
+    assert.equal(calls[1].body.contents[0].parts[1].text, 'p');
+    await callImage({ apiKey: 'k', model: 'gemini-2.5-flash-image', promptText: 'p', inputImageBase64: 'REF', inputImageMimeType: 'image/jpeg', fetchImpl: fake(200, { candidates: [{ content: { parts: [{ inlineData: { data: 'Z' } }] } }] }) });
+    assert.equal(calls[2].body.contents[0].parts[0].inlineData.mimeType, 'image/jpeg');
+    calls.splice(2, 1);
 
     await assert.rejects(callImage({ apiKey: 'k', model: 'nope', promptText: 'p', fetchImpl: fake(400, { error: { message: 'models/nope is not found' } }) }), /Image error \(nope\): models\/nope is not found/);
     await assert.rejects(callImage({ apiKey: 'k', model: 'm', promptText: 'p', fetchImpl: fake(429, { error: { message: 'Quota exceeded' } }) }), /Quota exceeded/);

@@ -22,6 +22,14 @@ HANDLING EXPLICIT TRAITS:
 - Example: "Bondage" -> "Visual cues of restraint, leather harness, or dominant posture".
 - DO NOT use explicit sexual language in the final output.
 
+USER REQUEST (WHEN PROVIDED IN THE USER MESSAGE):
+- If the user message includes a "USER REQUEST" block, it is what the user typed and it outranks the rolled sheet and the canonical physique block. Only the AGE LOCK outranks it.
+- Everything it names must appear in your description: hair, facial hair, body hair, clothing, headwear, accessories, job, vibe, build. Use the requested clothing in [Attire & Pose]; do not substitute other garments, and do not add a layer that hides something the user asked to see (no hoodie over a requested tank top or a requested hairy chest).
+- Where a rolled trait contradicts the request, leave the rolled trait out entirely. Do not describe both.
+
+ONE MAN, ONE IMAGE:
+- Describe a single image of him: one pose, one framing, one setting. Never describe multiple views, panels, a turnaround or a character sheet.
+
 CANONICAL PHYSIQUE (WHEN PROVIDED IN THE USER MESSAGE):
 - If the user message includes a "CANONICAL SILHOUETTE" or "CANONICAL PHYSIQUE" block, that block is the SOURCE OF TRUTH for height, skeletal frame, muscle mass, fat distribution, posture, and overall body silhouette (including waist, belly, and limbs).
 - Your [Subject Physique & Features], [Torso Anatomy & Hair Texture], [Legs & Lower Body], and related sections MUST literally reflect those facts. Do NOT let default model biases add weight, a prominent belly, exaggerated musculature, or a different build than the canonical block describes.

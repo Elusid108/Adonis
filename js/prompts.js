@@ -1,6 +1,7 @@
 /** Every prompt and export the app builds from a profile. Pure functions, no React. */
 
 import { buildPhysicalGroundTruthBlock } from './physique.js';
+import { buildConceptBlock } from './concept.js';
 import { buildOpenerBlock, buildHeatBlock, buildUserPersonaBlock } from './fantasy.js';
 
 export const lc = (v) => (typeof v === 'string' ? v.toLowerCase() : '');
@@ -44,6 +45,7 @@ export function formatProfileToString(profile) {
     let description = `Create a character named ${profile.core_identity?.first_name || 'Unknown'} with these specific traits:\n`;
     const walk = (obj, prefix = '') => {
         for (const key in obj) {
+            if (!prefix && key === 'concept') continue; // the user's request is sent as its own block
             if (typeof obj[key] === 'object' && obj[key] !== null) {
                 walk(obj[key], prefix + key + ' > ');
             } else {
@@ -107,19 +109,52 @@ export function canonPrefix(profile, fantasyBlock) {
     return `CANONICAL PHYSIQUE (must match; resolve conflicts in favor of these facts):\n${buildPhysicalGroundTruthBlock(profile)}\n\n${fantasyBlock}\n\n`;
 }
 
+const SINGLE_IMAGE_RULE = 'Output one single image in one frame, showing him once. No collage, triptych, character sheet, split or side-by-side panels, borders, text or captions.';
+
 /** The request that turns a rolled sheet into the structured portrait prompt. */
 export function buildRollSeedInstruction({ profile, concept, fantasyBlock }) {
-    const prefix = canonPrefix(profile, fantasyBlock);
     const sheet = formatProfileToString(profile);
-    if (concept) {
-        return `${prefix}Create a unique human male character description.\n**PRIMARY DIRECTIVE (vibe / job / style):** The user specifically requested: "${concept}".\n**AGE LOCK AND FANTASY SETTINGS BEAT THE CONCEPT:** if the concept implies a different age (college freshman, twink 22, teen coding) or a meet-cute that contradicts the opener, keep the fantasy canon and reinterpret the concept as an adult in the locked age band.\n**SECONDARY TRAITS:** Use the following randomly rolled attributes to fill in any gaps NOT specified by the user:\n${sheet}\nIf the user request conflicts with a rolled trait other than age/opener/heat, IGNORE the rolled trait and OBEY the user.\nEnsure he is STRICTLY HUMAN.\nUse the full structured output format.`;
+    // `concept` is the record stored on the profile ({ text, must_show }) or a bare string.
+    const record = typeof concept === 'string' ? (concept.trim() ? { text: concept.trim(), must_show: [] } : null) : concept;
+    if (record?.text) {
+        const request = buildConceptBlock(record);
+        return [
+            request,
+            '',
+            fantasyBlock,
+            'AGE LOCK AND FANTASY SETTINGS BEAT THE REQUEST: if the request implies a different age (college freshman, twink 22, teen coding) or a meet-cute that contradicts the opener, keep the fantasy canon and reinterpret the request as an adult in the locked age band.',
+            '',
+            'ROLLED PHYSIQUE (already adjusted to the request where it could be; use it for everything the request does not mention):',
+            buildPhysicalGroundTruthBlock(profile),
+            '',
+            'ROLLED TRAITS (fill the gaps the request leaves; never contradict the request):',
+            sheet,
+            '',
+            'Create a unique human male character description. Ensure he is STRICTLY HUMAN. Use the full structured output format.',
+            '',
+            'Before you answer, check your description against the user request line by line. Repeating it:',
+            request
+        ].join('\n');
     }
+    const prefix = canonPrefix(profile, fantasyBlock);
     return `${prefix}Create a unique human male character description based strictly on these rolled attributes and the FANTASY SETTINGS above:\n${sheet}\nCombine these elements into a cohesive, physically desirable character who reads as the locked age.\nEnsure he is STRICTLY HUMAN.\nUse the full structured output format.`;
 }
 
+/** What is sent to the image model for a portrait: his body facts, the user's request, the prompt. */
 export function groundedImagePrompt(profile, promptText) {
     if (!profile) return promptText;
-    return `[CANONICAL PHYSIQUE — IMAGE GENERATOR MUST MATCH THIS SILHOUETTE]\n${buildPhysicalGroundTruthBlock(profile)}\n\n---\n\n${promptText}`;
+    const request = buildConceptBlock(profile.concept, { forImage: true });
+    return [
+        SINGLE_IMAGE_RULE,
+        '',
+        '[CANONICAL PHYSIQUE — IMAGE GENERATOR MUST MATCH THIS SILHOUETTE]',
+        buildPhysicalGroundTruthBlock(profile),
+        request ? `\n${request}` : '',
+        '',
+        '---',
+        '',
+        promptText
+    ].join('\n');
 }
 
 /**

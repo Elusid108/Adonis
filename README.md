@@ -60,7 +60,7 @@ Dossier row locks and per-trait reroll still work, and locked rows beat the type
 ### Windows (local)
 
 1. Clone the repo.
-2. Double-click `launch.bat` in the root. It serves the folder on [http://localhost:8080/](http://localhost:8080/) and opens your browser. (Python 3 or Node.js. Do **not** open `index.html` as a file.)
+2. Double-click `launch.bat` in the root. It serves the folder on [http://localhost:8080/](http://localhost:8080/) with no terminal window and opens your browser. The server stops by itself a few seconds after you close the last Adonis tab. (Needs Python 3. With only Node.js it runs in a minimized window that you close yourself. Do **not** open `index.html` as a file.)
 3. Settings → paste a Google Gemini API key.
 4. Optionally set Fantasy, then **Roll Character**.
 
